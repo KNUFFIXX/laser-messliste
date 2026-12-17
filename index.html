@@ -6,9 +6,9 @@
 <title>Laser-Messliste</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#182434">
-<link rel="icon" href="icon-192.png"><!-- v1.1 15.12.2026: Notify-Timeout 3 s, Wachhalten 8 s -->
+<link rel="icon" href="icon-192.png"><!-- v1.2 17.12.2026: Verbindungsaufbau mit Wiederholung, Nachkommastellen aus dem Paket, Winkelstrom -->
 <!--
-  Laser-Messliste – Version 1.0 – Stand 15.12.2026
+  Laser-Messliste – Version 1.2 – Stand 17.12.2026
   Einzelseite (HTML + CSS + JS, keine Bibliotheken, kein Build) für Chrome auf Android.
   Bindet das Laser-Entfernungsmessgerät Huepar BLM-100G-BT per Web Bluetooth an und
   legt Messwerte auf einem Grundrissbild an Messstrecken ab.
@@ -31,7 +31,7 @@ button.blau{background:var(--blau);color:#fff;border-color:var(--blau)}
 #kopf button{min-height:58px;font-size:20px}
 #btnMessen{background:var(--akt);color:#fff;border-color:var(--akt)}
 .punkt{width:16px;height:16px;border-radius:50%;display:inline-block;background:var(--bad)}
-.punkt.gruen{background:var(--ok)}
+.punkt.gruen{background:var(--ok)}.punkt.gelb{background:var(--warn)}
 #geraet{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #winkel{font-weight:700;padding:6px 10px;border-radius:8px;background:#777;color:#000;font-variant-numeric:tabular-nums}
 #winkel.gruen{background:var(--ok)}#winkel.gelb{background:var(--warn)}#winkel.rot{background:var(--bad);color:#fff}
@@ -111,14 +111,19 @@ const NOTIFY_UUID = '0000fff1-0000-1000-8000-00805f9b34fb';  // Antworten vom Ge
 const WRITE_UUID  = '0000fff2-0000-1000-8000-00805f9b34fb';  // Befehle an das Gerät
 const CMD_MESSEN  = [0xF1, 0x04, 0x01, 0x01, 0x06];          // löst eine Messung aus
 const CMD_INFO    = [0xF1, 0x03, 0x03, 0x06];                // Geräteinfo (dient als Wachhalter)
+const CMD_WINKEL_AN = [0xF1, 0x02, 0x03, 0x01, 0x06];        // Winkel laufend senden (etwa 2× je Sekunde)
+const CMD_STATUS  = [0xF1, 0x02, 0x02, 0x01, 0x05];          // Messmodus und Einheit abfragen
 
 // Prüfsumme = (Summe der ersten n Bytes + 0x0F) mod 256
 function pruefsumme(bytes, n) { let s = 0x0F; for (let i = 0; i < n; i++) s += bytes[i]; return s & 0xFF; }
 function hex(bytes) { return Array.from(bytes, b => b.toString(16).padStart(2, '0')).join(' '); }
 
 // Setzt fragmentierte Notify-Pakete zu Rahmen zusammen.
-// Rahmen: 0xF1, Typ-Bytes, Byte[4] = Nutzdatenlänge, Gesamtlänge = 5 + Länge + 1 (Prüfsumme).
+// Lange Rahmen: 0xF1, Gruppe, Art, 0x00, Byte[4] = Nutzdatenlänge, Gesamtlänge = 5 + Länge + 1 (Prüfsumme).
+// Kurze Rahmen (Quittungen/Meldungen des Lasers, wie die Befehle): 0xF1, Gruppe, Art, Wert, Prüfsumme.
 // onRahmen(bytes, zustand) mit zustand 'ok' | 'falsch' (Prüfsumme) | 'muell' (Bytes außerhalb eines Rahmens)
+// v1.2: Stimmt die Prüfsumme nicht, fällt nur das erste Byte weg und die Suche setzt neu auf –
+// so geht kein echter Rahmen verloren, wenn ein 0xF1 mitten in anderen Daten stand.
 class RahmenPuffer {
   constructor(onRahmen) { this.buf = []; this.onRahmen = onRahmen; this.zuletzt = 0; }
   push(bytes, jetzt = Date.now()) {
@@ -132,18 +137,60 @@ class RahmenPuffer {
       if (start > 0) { this.onRahmen(Uint8Array.from(this.buf.slice(0, start)), 'muell'); this.buf = this.buf.slice(start); }
       if (this.buf.length < 5) return;
       let gesamt = 5 + this.buf[4] + 1;
-      // Geräteinfo (v1.1): f1 03 03 + JSON-Text + 00 + Prüfsumme, ohne Längenbyte
       if (this.buf[1] === 0x03 && this.buf[2] === 0x03 && this.buf[3] === 0x7B) {
+        // Geräteinfo: f1 03 03 + JSON-Text + 00 + Prüfsumme, ohne Längenbyte
         const ende = this.buf.indexOf(0x7D, 4);
-        if (ende < 0 || this.buf.length < ende + 3) return;  // auf weitere Fragmente warten
+        if (ende < 0 || this.buf.length < ende + 3) {
+          if (this.buf.length <= 200) return;                // auf weitere Fragmente warten
+          this.onRahmen(Uint8Array.from(this.buf.slice(0, 1)), 'muell'); this.buf = this.buf.slice(1); continue;
+        }
         gesamt = ende + 3;
+      } else if (pruefsumme(this.buf, 4) === this.buf[4]) {  // kurzer Rahmen (5 Byte)
+        gesamt = 5;
+      } else if (this.buf[3] !== 0x00 || this.buf[4] > 64) { // weder kurz noch plausibel lang: dieses 0xF1 war kein Rahmenanfang
+        this.onRahmen(Uint8Array.from(this.buf.slice(0, 1)), 'muell'); this.buf = this.buf.slice(1); continue;
       }
-      if (this.buf.length < gesamt) return;                 // auf weitere Fragmente warten
+      if (this.buf.length < gesamt) return;                  // auf weitere Fragmente warten
       const r = Uint8Array.from(this.buf.slice(0, gesamt));
-      this.buf = this.buf.slice(gesamt);
-      this.onRahmen(r, pruefsumme(r, gesamt - 1) === r[gesamt - 1] ? 'ok' : 'falsch');
+      if (pruefsumme(r, gesamt - 1) === r[gesamt - 1]) { this.buf = this.buf.slice(gesamt); this.onRahmen(r, 'ok'); }
+      else { this.onRahmen(r, 'falsch'); this.buf = this.buf.slice(1); }
     }
   }
+}
+
+// Einheiten des Lasers (am 17.12.2026 am BLM-100G-BT durchgeschaltet und mit dem Display verglichen).
+// Die Seite arbeitet nur mit Metern; bei Fuß und Zoll wird der Wert nicht übernommen.
+const EINHEITEN = {
+  1: { name: 'Meter (0,000)', dez: 3 }, 6: { name: 'Meter (0,00)', dez: 2 },
+  2: { name: 'Fuß (0,00 ft)' }, 3: { name: 'Zoll (0,0 in)' }, 4: { name: 'Zoll mit Bruch' }, 5: { name: 'Fuß und Zoll' }
+};
+function einheitDeuten(code) {
+  const e = EINHEITEN[code];
+  return { einheit: code, einheitName: e ? e.name : 'unbekannt (' + code + ')', fremdeEinheit: !!e && e.dez == null, einheitDez: e && e.dez != null ? e.dez : null };
+}
+// Deutet die vier Anzeigezeilen eines Distanzrahmens (Mitschnitte 15.12. und 17.12.2026, mit dem Display verglichen):
+//   Zeilen-Typ je Zeile: Bit 0–1 = Nachkommastellen, Bit 2 = Zeile belegt, Bit 6 = Summe im Zweistrahl-Betrieb.
+//   Die 4. Zeile ist die große Anzeige (Ergebnis). Zweistrahl: 0 | vorn | hinten | Summe.
+//   Einstrahl: ältere Werte | aktueller Wert. Einheit = obere 3 Bit des Flag-Bytes (Tabelle oben).
+//   Modus (obere 4 Bit des Modus-Bytes): 3 = Einzelmessung, 6 = Zweistrahl; andere Modi (Fläche, Dauermessung …) sind nicht mitgeschnitten.
+//   „sicher“ nur, wenn Einheit Meter ist, die Stellenzahl zur Einheit passt und der Modus 3 oder 6 ist;
+//   alles andere landet ohne Zuordnung und mit Prüfvermerk (grund).
+function distanzDeuten(werte, typen, flags, modusByte) {
+  const eh = einheitDeuten(flags >> 5);
+  const belegt = typen.map((t, i) => (t & 0x04) !== 0 && werte[i] > 0);
+  let h = -1;
+  for (let i = 3; i >= 0; i--) if (belegt[i]) { h = i; break; }
+  const bekannt = h >= 0;
+  if (h < 0) for (let i = 3; i >= 0; i--) if (werte[i] > 0) { h = i; break; }   // Typen unbekannt: letzter Wert > 0
+  const dezVon = i => (typen[i] & 0x04) ? (typen[i] & 0x03) : 3;
+  const inM = i => werte[i] / Math.pow(10, dezVon(i));
+  const dez = h >= 0 ? dezVon(h) : 3;
+  const zweistrahl = bekannt && h === 3 && (typen[3] & 0x40) !== 0 && belegt[1] && belegt[2];
+  const modus = modusByte >> 4, modusOk = modus === 3 || modus === 6, einheitOk = bekannt && eh.einheitDez === dez;
+  const grund = !einheitOk ? 'Einheit oder Stellenzahl unklar (' + eh.einheitName + ')' : (!modusOk ? 'Messmodus ' + modus + ' kennt die Seite nicht' : '');
+  return Object.assign({ haupt: h >= 0 ? werte[h] : 0, wert_m: h >= 0 ? inM(h) : 0, dez, zweistrahl,
+    vorn_m: zweistrahl ? inM(1) : null, hinten_m: zweistrahl ? inM(2) : null,
+    modus, sicher: einheitOk && modusOk, grund }, eh);
 }
 
 // Deutet einen geprüften Rahmen.
@@ -153,24 +200,30 @@ function rahmenDeuten(r) {
   if (r.length === 10 && r[1] === 0x02 && r[2] === 0x04 && r[3] === 0x00 && r[4] === 0x04) {
     return { typ: 'winkel', x: dv.getInt16(5) / 100, y: dv.getInt16(7) / 100 };
   }
-  // Distanz: f1 04 04 00 1c | 4 × uint32 BE | 12 Byte Rest | chk
+  // Distanz: f1 04 04 00 1c | 4 × uint32 BE | 4 Zeilen-Typen | 01 | Modus (obere 4 Bit) | Flags (obere 3 Bit = Einheit) | 5 Byte Rest | chk
   if (r.length === 34 && r[1] === 0x04 && r[2] === 0x04 && r[3] === 0x00 && r[4] === 0x1C) {
     const werte = [0, 1, 2, 3].map(i => dv.getUint32(5 + 4 * i));
-    let haupt = 0;
-    for (const v of werte) if (v > 0) haupt = v;           // Regel: letzter Wert > 0
-    const zweistrahl = werte[1] > 0 && werte[2] > 0 && werte[3] > 0;  // (0 | vorn | hinten | Summe)
-    return { typ: 'distanz', werte, haupt, zweistrahl,
-      vorn: zweistrahl ? werte[1] : null, hinten: zweistrahl ? werte[2] : null,
-      restHex: hex(r.slice(21, 33)) };
+    const typen = [0, 1, 2, 3].map(i => r[21 + i]);
+    return Object.assign({ typ: 'distanz', werte, typen, restHex: hex(r.slice(21, 33)) }, distanzDeuten(werte, typen, r[27], r[26]));
   }
+  // Geräteinfo: f1 03 03 | JSON-Text | 00 | chk
+  if (r.length > 6 && r[1] === 0x03 && r[2] === 0x03 && r[3] === 0x7B) {
+    return { typ: 'info', text: String.fromCharCode.apply(null, Array.from(r.slice(3, r.length - 2))) };
+  }
+  // Status (auf CMD_STATUS und beim Umschalten von Modus oder Einheit, dann je 3×): f1 02 02 00 05 | ? | Modus | Einheit | ? | ? | chk
+  if (r.length === 11 && r[1] === 0x02 && r[2] === 0x02 && r[3] === 0x00 && r[4] === 0x05) {
+    return Object.assign({ typ: 'status', modus: r[6], hex: hex(r.slice(5, 10)) }, einheitDeuten(r[7]));
+  }
+  // Kurze Meldung des Lasers: f1 | Gruppe | Art | Wert | chk
+  if (r.length === 5) return { typ: 'kurz', text: hex(r.slice(1, 4)) };
   return { typ: 'unbekannt' };
 }
 
-// Simulierter Distanzrahmen 0 | 2115 | 1070 | 3185 mm (Prüfsumme wird berechnet)
+// Simulierter Distanzrahmen 0 | 2115 | 1070 | 3185 mm im Zweistrahl-Betrieb (Prüfsumme wird berechnet)
 function testRahmen() {
   const b = [0xF1, 0x04, 0x04, 0x00, 0x1C];
   for (const v of [0, 2115, 1070, 3185]) b.push((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255);
-  for (let i = 0; i < 12; i++) b.push(0);
+  b.push(0x03, 0x07, 0x07, 0x47, 0x01, 0x60, 0x23, 0, 0, 0, 0, 0);
   b.push(pruefsumme(b, b.length));
   return Uint8Array.from(b);
 }
@@ -179,9 +232,9 @@ function testRahmen() {
 <!-- ===================== Anwendung ===================== -->
 <script>
 'use strict';
-const VERSION = '1.1';
+const VERSION = '1.2';
 const $ = id => document.getElementById(id);
-const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // v1.1: 8 s statt 30 s (Huepar-App fragt regelmaessig ab, Indiz)
+const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // alle 8 s Geräteinfo abfragen: hält den Laser wach (er schaltet sonst nach 2–3 min ab)
 
 // ---------- Zustand ----------
 let P = null;                         // aktuelles Projekt
@@ -198,12 +251,13 @@ function neuesProjekt(name) {
 }
 
 // ---------- Formatierung ----------
-const fmtM = v => v.toLocaleString('de-DE', { minimumFractionDigits: 3, maximumFractionDigits: 3 });
+const fmtM = (v, dez = 3) => v.toLocaleString('de-DE', { minimumFractionDigits: dez, maximumFractionDigits: dez });
+const fmtWert = m => fmtM(m.wert_m, m.dez == null ? 3 : m.dez);   // so viele Stellen, wie der Laser geliefert hat
 const fmtGrad = v => v == null ? '–' : v.toLocaleString('de-DE', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + '°';
 const fmtZeit = iso => new Date(iso).toLocaleString('de-DE');
 const abwCm = (s) => (s.mess && s.soll != null) ? (s.mess.wert_m - s.soll) * 100 : null;
 const fmtAbw = cm => (cm > 0 ? '+' : '') + cm.toLocaleString('de-DE', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' cm';
-const teilText = m => m.zweistrahl ? fmtM(m.vorn / 1000) + ' + ' + fmtM(m.hinten / 1000) : '';
+const teilText = m => (m.zweistrahl && m.vorn_m != null && m.hinten_m != null) ? fmtM(m.vorn_m, m.dez) + ' + ' + fmtM(m.hinten_m, m.dez) : '';
 
 // ---------- Rückmeldungen ----------
 let toastTimer = null, audioCtx = null;
@@ -230,7 +284,7 @@ function logEintrag(richtung, bytes, notiz, falsch) {
   logZeigen(); speichern();
 }
 function logZeigen() {
-  $('rohTitel').textContent = `Rohprotokoll (${P.log.length} Einträge, ${winkelAnzahl} Winkelrahmen)`;
+  $('rohTitel').textContent = `Rohprotokoll (${P.log.length} Einträge, ${winkelAnzahl} Winkelrahmen, ${ble.infoAntworten} Wachhalte-Antworten)`;
   if (!$('rohDetails').open) return;
   const box = $('roh'); box.innerHTML = '';
   for (const e of P.log.slice(-LOG_ANZEIGE)) {
@@ -249,11 +303,23 @@ function rahmenVerarbeiten(r, zustand) {
   if (zustand === 'falsch') { logEintrag('RX', r, 'PRÜFSUMME FALSCH – verworfen', true); return; }
   const d = rahmenDeuten(r);
   if (d.typ === 'winkel') { winkel = { x: d.x, y: d.y, t: Date.now() }; winkelAnzahl++; winkelZeigen(); return; }
+  if (d.typ === 'info') {                        // Antwort auf das Wachhalten: nur die erste je Verbindung protokollieren
+    ble.infoAntworten++;
+    if (!ble.infoGezeigt) { ble.infoGezeigt = true; logEintrag('RX', r, 'Geräteinfo ' + d.text); }
+    return;
+  }
+  if (d.typ === 'status') {
+    if (d.hex !== ble.letzterStatus) { ble.letzterStatus = d.hex; logEintrag('RX', r, `Status: Messmodus ${d.modus}, Einheit ${d.einheitName}`); }
+    if (d.fremdeEinheit) { einheitFalsch = true; banner(`Laser steht auf ${d.einheitName} – bitte am Laser auf Meter umstellen.`, 'rot'); }
+    else if (einheitFalsch) { einheitFalsch = false; banner(null); }
+    return;
+  }
   if (d.typ === 'distanz') {
-    logEintrag('RX', r, `Distanz ${d.werte.join(' | ')} mm, Rest ${d.restHex}`);
+    logEintrag('RX', r, `Distanz ${d.werte.join(' | ')} · ${d.dez} Stellen · Typen ${hex(d.typen)} · Einheit ${d.einheitName} · Modus ${d.modus}`);
     if (d.haupt <= 0) { toast('Messfehler: kein Wert'); return; }
     neuerMesswert(d); return;
   }
+  if (d.typ === 'kurz') { logEintrag('RX', r, 'Meldung des Lasers ' + d.text + (r[1] === 0x05 ? ' (kam am 17.12.2026 statt eines Messwerts – Display prüfen)' : '')); return; }
   logEintrag('RX', r, 'unbekannter Rahmen');
 }
 function winkelZeigen() {
@@ -265,21 +331,43 @@ function winkelZeigen() {
 }
 setInterval(winkelZeigen, 1000);
 
+let einheitFalsch = false;                // roter Hinweis „Laser steht nicht auf Meter“ ist sichtbar
 function neuerMesswert(d) {
+  if (d.fremdeEinheit) {                  // Fuß oder Zoll: nicht umrechnen, nicht übernehmen
+    einheitFalsch = true;
+    logEintrag('INFO', null, 'Wert nicht übernommen: Laser steht auf ' + d.einheitName, true);
+    banner(`Laser steht auf ${d.einheitName} – bitte am Laser auf Meter umstellen. Der Wert wurde nicht übernommen.`, 'rot');
+    if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    toast('Nicht übernommen: falsche Einheit');
+    return;
+  }
+  if (einheitFalsch) { einheitFalsch = false; banner(null); }
   const frisch = winkel.x != null && Date.now() - winkel.t < 3000;
-  const m = { id: P.naechsteId++, wert_m: d.haupt / 1000, werte: d.werte, rest: d.restHex, zweistrahl: d.zweistrahl,
-    vorn: d.vorn, hinten: d.hinten, summe: d.haupt, wx: frisch ? winkel.x : null, wy: frisch ? winkel.y : null, zeit: new Date().toISOString() };
+  const m = { id: P.naechsteId++, wert_m: d.wert_m, dez: d.dez, werte: d.werte, rest: d.restHex, zweistrahl: d.zweistrahl,
+    vorn_m: d.vorn_m, hinten_m: d.hinten_m, modus: d.modus, unsicher: !d.sicher, grund: d.grund,
+    wx: frisch ? winkel.x : null, wy: frisch ? winkel.y : null, zeit: new Date().toISOString() };
   piep();
-  const s = P.strecken.find(s => s.nr === P.aktiv);
+  // Unsichere Werte (unbekannter Messmodus, unklare Einheit) nie von selbst einer Strecke zuordnen
+  if (m.unsicher) banner(`Wert nicht zugeordnet: ${m.grund}. Bitte mit dem Laser-Display vergleichen und bei Bedarf von Hand zuordnen.`, 'gelb');
+  const s = m.unsicher ? null : P.strecken.find(s => s.nr === P.aktiv);
   if (s) {
     s.mess = m;
     P.aktiv = naechsteOhneWert(s.nr);
-    toast(`Strecke ${s.nr}: ${fmtM(m.wert_m)} m`);
+    toast(`Strecke ${s.nr}: ${fmtWert(m)} m`);
   } else {
     P.ohne.push(m);
-    toast(`${fmtM(m.wert_m)} m – ohne Zuordnung`);
+    toast(`${fmtWert(m)} m – ohne Zuordnung`);
   }
   aktualisieren();
+}
+// Werte aus Version 1.1 (dort fest durch 1000 geteilt) anhand der gespeicherten Rohdaten neu deuten
+function messMigrieren(m) {
+  if (!m || m.dez != null || !Array.isArray(m.werte) || !m.rest) return m;
+  const b = m.rest.split(' ').map(h => parseInt(h, 16));
+  const d = distanzDeuten(m.werte, b.slice(0, 4), b[6], b[5]);
+  if (d.haupt > 0) Object.assign(m, { wert_m: d.wert_m, dez: d.dez, zweistrahl: d.zweistrahl, vorn_m: d.vorn_m, hinten_m: d.hinten_m, modus: d.modus, unsicher: !d.sicher,
+    grund: d.fremdeEinheit ? 'gemessen in ' + d.einheitName + ', keine Meter' : d.grund });
+  return m;
 }
 // nächste Strecke ohne Wert nach Nr (mit Umlauf); keine → null
 function naechsteOhneWert(nr) {
@@ -288,53 +376,149 @@ function naechsteOhneWert(nr) {
 }
 
 // ---------- Bluetooth ----------
-const ble = { device: null, notify: null, write: null, verbunden: false, keepalive: null, queue: Promise.resolve(), wakeLock: null };
+// Chrome auf Android (beobachtet 17.12.2026, Chrome 159, Android 17): Der Laser handelt beim Verbinden selbst die Paketgröße
+// aus, Chrome bekommt die Meldung dazu zweimal und liest die Dienste des Geräts deshalb zweimal ein. Meist hält Chrome
+// danach veraltete Objekte: startNotifications() kehrt nie zurück, Schreibbefehle bleiben hängen, Messwerte kommen im Handy
+// an, aber nicht auf der Seite. Etwa jeder neunte Verbindungsaufbau gelingt. Deshalb: verbinden, höchstens 0,6 s auf
+// startNotifications() warten, sonst trennen und neu verbinden, bis es klappt. Das kurze Vibrieren während des Aufbaus
+// beschäftigt Chrome im entscheidenden Moment und hebt die Quote deutlich (Messung: 6 von 14 statt 4 von 35).
+const ble = { device: null, notify: null, write: null, verbunden: false, laeuft: false, abbruch: false, manuell: false, versuch: 0,
+  keepalive: null, waechter: null, queue: Promise.resolve(), wakeLock: null, letzterEmpfang: 0, letzterFehler: '',
+  infoAntworten: 0, infoGezeigt: false, letzterStatus: '', winkelBitten: 0, startTimer: null };
+const FRIST = Symbol('Frist');
+const warte = ms => new Promise(res => setTimeout(res, ms));
+const mitFrist = (p, ms) => Promise.race([p, new Promise(res => setTimeout(() => res(FRIST), ms))]);
 function statusZeigen() {
-  $('punkt').className = 'punkt' + (ble.verbunden ? ' gruen' : '');
-  $('geraet').textContent = ble.verbunden ? ble.device.name : (ble.device ? (ble.device.name || 'Gerät') + ' – getrennt' : 'nicht verbunden');
-  $('btnVerbinden').textContent = ble.verbunden ? 'Trennen' : (ble.device ? 'Neu verbinden' : 'Verbinden');
+  const name = ble.device ? (ble.device.name || 'Gerät') : '';
+  $('punkt').className = 'punkt' + (ble.verbunden ? ' gruen' : (ble.laeuft ? ' gelb' : ''));
+  $('geraet').textContent = ble.verbunden ? name : (ble.laeuft ? `verbinde … Versuch ${ble.versuch}` : (ble.device ? name + ' – getrennt' : 'nicht verbunden'));
+  $('btnVerbinden').textContent = ble.verbunden ? 'Trennen' : (ble.laeuft ? 'Abbrechen' : (ble.device ? 'Neu verbinden' : 'Verbinden'));
 }
 async function verbinden() {
   audioFreigeben();
   if (!navigator.bluetooth) { toast('Web Bluetooth nicht verfügbar'); return; }
-  try {
-    if (!ble.device) {
+  if (ble.laeuft) return;
+  if (!ble.device) {
+    try {
       ble.device = await navigator.bluetooth.requestDevice({ filters: [{ namePrefix: 'LDM-' }], optionalServices: [SVC_UUID] });
       ble.device.addEventListener('gattserverdisconnected', getrennt);
+    } catch (e) {
+      if (e.name !== 'NotFoundError') { logEintrag('INFO', null, 'Geräteauswahl: ' + e.message, true); banner('Geräteauswahl fehlgeschlagen: ' + e.message, 'rot', true); }
+      statusZeigen(); return;   // NotFoundError = Auswahl abgebrochen
     }
-    $('geraet').textContent = 'verbinde mit ' + ble.device.name + ' …';
-    const server = await ble.device.gatt.connect();
-    const svc = await server.getPrimaryService(SVC_UUID);
-    ble.notify = await svc.getCharacteristic(NOTIFY_UUID);
-    ble.write = await svc.getCharacteristic(WRITE_UUID);
-    ble.notify.addEventListener('characteristicvaluechanged', empfangen);  // gleiche Funktion → kein Doppel-Listener
-    // Android/Chrome: Bestätigung des CCCD-Schreibens kommt beim BLM-100G-BT nicht (15.12.2026).
-    // Huepar-App wartet max. 3 s und macht weiter → hier ebenso; Werte kommen oft trotzdem an.
-    const nTimeout = new Promise(res => setTimeout(() => res('timeout'), 3000));
-    const nErg = await Promise.race([ble.notify.startNotifications().then(() => 'ok'), nTimeout]);
-    if (nErg === 'timeout') logEintrag('INFO', null, 'startNotifications ohne Bestätigung nach 3 s – mache weiter');
-    ble.verbunden = true; banner(null); statusZeigen();
-    logEintrag('INFO', null, 'verbunden mit ' + ble.device.name);
-    senden(CMD_INFO, 'Geräteinfo');
-    clearInterval(ble.keepalive);
-    ble.keepalive = setInterval(() => senden(CMD_INFO, 'Wachhalten'), KEEPALIVE_MS);
-    wachBleiben();
-  } catch (e) {
-    if (e.name === 'NotFoundError' && !ble.device) { statusZeigen(); return; }  // Auswahl abgebrochen
-    logEintrag('INFO', null, 'Verbindungsfehler: ' + e.message, true);
-    if (ble.device && !ble.verbunden) { try { ble.device.gatt.disconnect(); } catch (x) {} }
-    ble.device = null;  // nächster Versuch öffnet wieder die Geräteauswahl
-    statusZeigen(); banner('Verbindung fehlgeschlagen: ' + e.message, 'rot', true);
   }
+  verbindenSchleife();
 }
-function trennen() { if (ble.device) { ble.manuell = true; ble.device.gatt.disconnect(); } }
+// Vibriert bis zu 0,7 s in dichter Folge (siehe Erklärung oben). Jeder Aufruf ist für sich harmlos; Chrome fasst sie zusammen.
+function lastStarten(last) {
+  if (!navigator.vibrate || !(navigator.userActivation && navigator.userActivation.hasBeenActive)) return;
+  const mc = new MessageChannel();
+  mc.port1.onmessage = () => {
+    if (!last.an) { try { navigator.vibrate(0); } catch (e) {} return; }
+    try { navigator.vibrate(1); } catch (e) {}
+    mc.port2.postMessage(0);
+  };
+  mc.port2.postMessage(0);
+}
+// Ein Verbindungsversuch. Ergebnis: 'ok' | 'frist' (Chrome hängt, siehe oben) | 'keinGeraet' | 'fehler'
+async function einVersuch() {
+  const last = { an: true };
+  try {
+    const server = await mitFrist(ble.device.gatt.connect(), 12000);
+    if (server === FRIST) return 'keinGeraet';
+    setTimeout(() => { if (last.an) lastStarten(last); }, 300);
+    setTimeout(() => { last.an = false; }, 1000);
+    const svc = await mitFrist(server.getPrimaryService(SVC_UUID), 4000);
+    if (svc === FRIST) return 'frist';
+    const n = await mitFrist(svc.getCharacteristic(NOTIFY_UUID), 2000);
+    if (n === FRIST) return 'frist';
+    const w = await mitFrist(svc.getCharacteristic(WRITE_UUID), 2000);
+    if (w === FRIST) return 'frist';
+    n.addEventListener('characteristicvaluechanged', empfangen);
+    if (await mitFrist(n.startNotifications(), 600) === FRIST) return 'frist';
+    ble.notify = n; ble.write = w; ble.queue = Promise.resolve();
+    return 'ok';
+  } catch (e) { ble.letzterFehler = e.message; return 'fehler'; }
+  finally { last.an = false; }
+}
+async function verbindenSchleife() {
+  if (ble.laeuft || !ble.device) return;
+  ble.laeuft = true; ble.abbruch = false; ble.manuell = false; ble.versuch = 0; ble.verbunden = false;
+  clearInterval(ble.keepalive); clearInterval(ble.waechter); clearTimeout(ble.startTimer);
+  const t0 = Date.now(); let fehler = 0, ok = false, zeitUm = false, pause = 250;
+  while (!ble.abbruch) {
+    if (Date.now() - t0 > 180000) { zeitUm = true; break; }   // nach 3 Minuten aufgeben (Akku), weiter per Knopf
+    try { ble.device.gatt.disconnect(); } catch (e) {}       // räumt auch einen hängenden Versuch ab
+    await warte(pause);
+    if (ble.abbruch) break;
+    ble.versuch++; statusZeigen();
+    const erg = await einVersuch();
+    if (ble.abbruch) break;
+    if (erg === 'ok') { ok = true; break; }
+    if (erg === 'fehler') {                                   // Chrome lehnt sofort ab (z. B. Bluetooth aus): langsamer werden
+      pause = Math.min(5000, pause * 2);
+      if (++fehler >= 3) banner('Verbinden schlägt fehl: ' + ble.letzterFehler + ' – ich versuche es weiter.', 'gelb');
+    } else {
+      pause = 250;                                            // 'frist' ist der Normalfall (siehe oben): sofort neu versuchen
+      if (erg === 'keinGeraet') banner('Laser nicht erreichbar – ist er eingeschaltet? Ich versuche es weiter.', 'gelb');
+    }
+  }
+  ble.laeuft = false;
+  if (ok) {
+    ble.verbunden = true; ble.letzterEmpfang = Date.now(); ble.infoGezeigt = false; ble.letzterStatus = '';
+    banner(null); toast('Laser verbunden');
+    logEintrag('INFO', null, `verbunden mit ${ble.device.name} nach ${ble.versuch} Versuch(en) in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+    // Direkt nach dem Verbinden gehen Befehle am Laser verloren (17.12.2026) → kurz warten; „Winkel an“ wiederholt
+    // der Wachhalter, solange kein Winkel ankommt (höchstens 5×, falls ein Gerät keinen Winkel sendet).
+    ble.winkelBitten = 0;
+    ble.startTimer = setTimeout(() => { senden(CMD_INFO, 'Geräteinfo'); senden(CMD_STATUS, 'Modus und Einheit abfragen'); winkelAnfordern(); }, 400);
+    ble.keepalive = setInterval(() => { senden(CMD_INFO, 'Wachhalten'); if (!ble.letzterStatus) senden(CMD_STATUS, 'Modus und Einheit abfragen'); winkelAnfordern(); }, KEEPALIVE_MS);
+    ble.waechter = setInterval(waechter, 5000);
+    wachBleiben();
+  } else {
+    try { ble.device.gatt.disconnect(); } catch (e) {}
+    wachLoslassen();
+    if (zeitUm) {
+      logEintrag('INFO', null, `Laser nach 3 Minuten und ${ble.versuch} Versuchen nicht erreicht`, true);
+      banner('Laser nach 3 Minuten nicht erreicht. Laser einschalten und „Neu verbinden“ tippen.', 'rot', true);
+    }
+  }
+  statusZeigen();
+}
+function winkelAnfordern() {
+  if (!ble.verbunden || Date.now() - winkel.t < 3000 || ble.winkelBitten >= 5) return;
+  ble.winkelBitten++; senden(CMD_WINKEL_AN, 'Winkel laufend senden');
+}
+function trennen() {
+  ble.abbruch = true; ble.manuell = ble.verbunden;
+  clearInterval(ble.keepalive); clearInterval(ble.waechter); clearTimeout(ble.startTimer); wachLoslassen();
+  if (ble.device) { try { ble.device.gatt.disconnect(); } catch (e) {} }
+  ble.verbunden = false; banner(null); statusZeigen();
+}
 function getrennt() {
-  ble.verbunden = false; clearInterval(ble.keepalive);
-  statusZeigen(); logEintrag('INFO', null, 'Verbindung getrennt', !ble.manuell);
-  if (!ble.manuell) { banner('Verbindung zum Laser getrennt!', 'rot', true); if (navigator.vibrate) navigator.vibrate([200, 100, 200]); }
-  ble.manuell = false;
+  const war = ble.verbunden;
+  ble.verbunden = false; clearInterval(ble.keepalive); clearInterval(ble.waechter); clearTimeout(ble.startTimer);
+  statusZeigen();
+  if (ble.laeuft) return;                         // Trennungen während des Verbindungsaufbaus gehören dazu
+  if (ble.manuell) { ble.manuell = false; logEintrag('INFO', null, 'Verbindung getrennt (von Hand)'); return; }
+  if (!war) return;
+  logEintrag('INFO', null, 'Verbindung getrennt – verbinde neu', true);
+  banner('Verbindung zum Laser getrennt – ich verbinde neu …', 'rot');
+  if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+  verbindenSchleife();
 }
+// Verbindung steht laut Chrome, liefert aber nichts mehr → neu aufbauen
+function verbindungErneuern(grund) {
+  if (ble.laeuft || !ble.device) return;
+  logEintrag('INFO', null, 'Verbindung wird erneuert: ' + grund, true);
+  banner('Verbindung zum Laser hängt – ich verbinde neu …', 'gelb');
+  verbindenSchleife();
+}
+// Solange der Winkel läuft und das Wachhalten beantwortet wird, kommt alle paar Sekunden etwas an.
+function waechter() { if (ble.verbunden && Date.now() - ble.letzterEmpfang > 20000) verbindungErneuern('seit 20 s nichts empfangen'); }
 function empfangen(ev) {
+  if (ev.target !== ble.notify) return;           // Nachzügler eines verworfenen Verbindungsversuchs
+  ble.letzterEmpfang = Date.now();
   const v = ev.target.value;
   puffer.push(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
 }
@@ -343,15 +527,21 @@ function senden(bytes, notiz) {
   if (!ble.verbunden || !ble.write) { toast('Nicht verbunden'); return Promise.resolve(); }
   const d = Uint8Array.from(bytes), ch = ble.write;
   ble.queue = ble.queue.then(async () => {
+    if (ch !== ble.write || !ble.verbunden) return;   // Verbindung wurde inzwischen erneuert
     try {
-      if (ch.writeValueWithoutResponse && ch.properties.writeWithoutResponse) await ch.writeValueWithoutResponse(d);
-      else await ch.writeValue(d);
-      logEintrag('TX', d, notiz);
-    } catch (e) { logEintrag('TX', d, notiz + ' – FEHLER: ' + e.message, true); }
+      const p = (ch.writeValueWithoutResponse && ch.properties.writeWithoutResponse) ? ch.writeValueWithoutResponse(d) : ch.writeValue(d);
+      if (await mitFrist(p, 2500) === FRIST) {
+        if (ch === ble.write && ble.verbunden) { logEintrag('TX', d, notiz + ' – Chrome bestätigt das Senden nicht', true); verbindungErneuern('Senden hängt'); }
+        return;
+      }
+      if (notiz !== 'Wachhalten') logEintrag('TX', d, notiz);
+      await warte(150);   // Befehle dicht hintereinander verschluckt der Laser (17.12.2026: nur der letzte wirkte)
+    } catch (e) { if (ble.verbunden) logEintrag('TX', d, notiz + ' – FEHLER: ' + e.message, true); }
   });
   return ble.queue;
 }
 // Bildschirm während der Verbindung anlassen (sonst schläft Bluetooth im Hintergrund ein)
+function wachLoslassen() { try { if (ble.wakeLock) ble.wakeLock.release(); } catch (e) {} ble.wakeLock = null; }
 async function wachBleiben() { try { if (navigator.wakeLock && ble.verbunden) ble.wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wachBleiben(); });
 
@@ -398,6 +588,7 @@ async function bildHolen(name) {
 async function projektOeffnen(name) {
   let p = null; try { p = JSON.parse(localStorage.getItem('lml.p.' + name)); } catch (e) {}
   P = Object.assign(neuesProjekt(name), p || {}); P.name = name;
+  P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);
   zeichenStart = null; zuordnenId = null;
   const url = await bildHolen(name);
   if (url) await planSetzen(url, false); else { planBild = null; planDataURL = ''; }
@@ -463,6 +654,7 @@ async function jsonLaden(text) {
   P.strecken = o.strecken.map((s, i) => ({ nr: Number(s.nr) || i + 1, name: s.name || '',
     x1: +s.x1, y1: +s.y1, x2: +s.x2, y2: +s.y2, soll: (s.soll == null || s.soll === '') ? null : +s.soll, mess: s.mess || null }));
   P.ohne = Array.isArray(o.ohne) ? o.ohne : [];
+  P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);   // Exporte aus Version 1.1
   if (Array.isArray(o.log)) P.log = o.log;
   P.naechsteId = Math.max(1, ...P.strecken.map(s => s.mess ? s.mess.id + 1 : 1), ...P.ohne.map(m => m.id + 1));
   P.aktiv = naechsteOhneWert(0);
@@ -520,7 +712,7 @@ function szene(c, T, u, exportModus) {
     // Beschriftung mittig
     const zeilen = [];
     if (s.mess) {
-      zeilen.push({ t: fmtM(s.mess.wert_m) + ' m', gr: 17, fett: true });
+      zeilen.push({ t: fmtWert(s.mess) + ' m', gr: 17, fett: true });
       if (s.mess.zweistrahl) zeilen.push({ t: teilText(s.mess), gr: 11 });
       const a = abwCm(s); if (a != null) zeilen.push({ t: 'Abw. ' + fmtAbw(a), gr: 11, fett: true, farbe: Math.abs(a) > 5 ? '#d00' : '#0a7d2c' });
     } else if (s.name) zeilen.push({ t: s.name, gr: 11 });
@@ -598,12 +790,12 @@ function tippen(x, y) {
 function zuordnen(id, s) {
   const i = P.ohne.findIndex(m => m.id === id);
   if (i < 0) { zuordnenId = null; aktualisieren(); return; }
-  if (s.mess && !confirm(`Strecke ${s.nr} hat schon ${fmtM(s.mess.wert_m)} m. Ersetzen? (Der alte Wert kommt nach „ohne Zuordnung“.)`)) return;
+  if (s.mess && !confirm(`Strecke ${s.nr} hat schon ${fmtWert(s.mess)} m. Ersetzen? (Der alte Wert kommt nach „ohne Zuordnung“.)`)) return;
   const m = P.ohne.splice(i, 1)[0];
   if (s.mess) P.ohne.push(s.mess);
   s.mess = m; zuordnenId = null;
   if (P.aktiv === s.nr) P.aktiv = naechsteOhneWert(s.nr);
-  toast(`${fmtM(m.wert_m)} m → Strecke ${s.nr}`); aktualisieren();
+  toast(`${fmtWert(m)} m → Strecke ${s.nr}`); aktualisieren();
 }
 function modusSetzen(m) {
   modus = m; zeichenStart = null; zuordnenId = null;
@@ -618,7 +810,7 @@ function hinweisZeigen() {
   const h = $('hinweis'); h.innerHTML = '';
   if (zuordnenId != null) {
     const m = P.ohne.find(x => x.id === zuordnenId);
-    h.appendChild(el('span', null, `Jetzt Strecke im Plan antippen für ${m ? fmtM(m.wert_m) + ' m' : 'den Wert'}`));
+    h.appendChild(el('span', null, `Jetzt Strecke im Plan antippen für ${m ? fmtWert(m) + ' m' : 'den Wert'}`));
     h.appendChild(knopf('Abbrechen', () => { zuordnenId = null; hinweisZeigen(); }));
   } else if (modus === 'zeichnen') h.textContent = zeichenStart ? 'Endpunkt der Strecke antippen' : 'Anfangspunkt der neuen Strecke antippen';
   else if (P.aktiv != null) {
@@ -627,13 +819,13 @@ function hinweisZeigen() {
   } else h.textContent = 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“';
 }
 function messText(m) {
-  return `${m.zweistrahl ? 'vorn + hinten: ' + teilText(m) + ' m · ' : ''}Winkel X ${fmtGrad(m.wx)} / Y ${fmtGrad(m.wy)} · ${fmtZeit(m.zeit)}`;
+  return `${m.unsicher ? 'PRÜFEN: ' + (m.grund || 'Einheit unklar') + ' · ' : ''}${m.zweistrahl ? 'vorn + hinten: ' + teilText(m) + ' m · ' : ''}Winkel X ${fmtGrad(m.wx)} / Y ${fmtGrad(m.wy)} · ${fmtZeit(m.zeit)}`;
 }
 function listenZeigen() {
   const ol = $('ohneListe'); ol.innerHTML = ''; $('ohneBox').hidden = !P.ohne.length;
   for (const m of P.ohne) {
     const k = el('div', 'karte' + (m.id === zuordnenId ? ' aktiv' : ''));
-    k.appendChild(el('div', 'wert', fmtM(m.wert_m) + ' m')); k.appendChild(el('div', 'klein', messText(m)));
+    k.appendChild(el('div', 'wert', fmtWert(m) + ' m')); k.appendChild(el('div', 'klein', messText(m)));
     const kn = el('div', 'knoepfe');
     kn.appendChild(knopf('Zuordnen', () => { zuordnenId = m.id; modusSetzen('auswahl'); zuordnenId = m.id; hinweisZeigen(); listenZeigen(); cv.scrollIntoView({ behavior: 'smooth', block: 'center' }); }, 'blau'));
     kn.appendChild(knopf('Löschen', () => { if (confirm('Wert löschen?')) { P.ohne = P.ohne.filter(x => x.id !== m.id); aktualisieren(); } }));
@@ -649,7 +841,7 @@ function listenZeigen() {
     name.oninput = () => { s.name = name.value; speichern(); zeichnen(); };
     kz.appendChild(nr); kz.appendChild(name); k.appendChild(kz);
     if (s.mess) {
-      const w = el('div', 'wert', fmtM(s.mess.wert_m) + ' m');
+      const w = el('div', 'wert', fmtWert(s.mess) + ' m');
       const a = abwCm(s);
       if (a != null) { const sp = el('span', Math.abs(a) > 5 ? 'rotText' : 'klein', `  Soll ${fmtM(s.soll)} m → ${fmtAbw(a)}`); sp.style.fontSize = '16px'; w.appendChild(sp); }
       k.appendChild(w); k.appendChild(el('div', 'klein', messText(s.mess)));
@@ -673,8 +865,9 @@ function herunterladen(name, blob) {
 function csvErzeugen() {
   const z = v => v == null ? '' : String(v).replace('.', ',');
   const q = t => /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
-  const zeile = (nr, name, m) => [nr, q(name), fmtM(m.wert_m).replace(/\./g, ''), m.vorn ?? '', m.hinten ?? '', m.summe, z(m.wx), z(m.wy), fmtZeit(m.zeit)].join(';');
-  const zeilen = ['Nr;Name;Wert_m;vorn_mm;hinten_mm;Summe_mm;WinkelX;WinkelY;Zeit'];
+  const t = (v, dez) => fmtM(v, dez == null ? 3 : dez).replace(/\./g, '');   // Meter mit Komma, ohne Tausenderpunkt
+  const zeile = (nr, name, m) => [nr, q(name), fmtWert(m).replace(/\./g, ''), m.zweistrahl && m.vorn_m != null ? t(m.vorn_m, m.dez) : '', m.zweistrahl && m.hinten_m != null ? t(m.hinten_m, m.dez) : '', m.dez == null ? 3 : m.dez, z(m.wx), z(m.wy), fmtZeit(m.zeit)].join(';');
+  const zeilen = ['Nr;Name;Wert_m;vorn_m;hinten_m;Stellen;WinkelX;WinkelY;Zeit'];
   for (const s of [...P.strecken].sort((a, b) => a.nr - b.nr)) zeilen.push(s.mess ? zeile(s.nr, s.name, s.mess) : [s.nr, q(s.name), '', '', '', '', '', '', ''].join(';'));
   for (const m of P.ohne) zeilen.push(zeile('', '(ohne Zuordnung)', m));
   return '﻿' + zeilen.join('\r\n') + '\r\n';   // BOM, damit Excel Umlaute richtig liest
@@ -695,7 +888,7 @@ function bildExport() {
 }
 
 // ---------- Bedienelemente verdrahten ----------
-$('btnVerbinden').onclick = () => ble.verbunden ? trennen() : verbinden();
+$('btnVerbinden').onclick = () => (ble.verbunden || ble.laeuft) ? trennen() : verbinden();
 $('btnMessen').onclick = () => { audioFreigeben(); senden(CMD_MESSEN, 'Messen'); };
 $('btnPlan').onclick = () => $('dateiPlan').click();
 $('dateiPlan').onchange = dateiGewaehlt;
