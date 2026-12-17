@@ -214,7 +214,7 @@ function rahmenDeuten(r) {
   }
   // Status (auf CMD_STATUS, beim Umschalten von Modus oder Einheit je 3× und wenn der Akkustand wechselt): f1 02 02 00 05 | Akku % | Modus | Einheit | ? | ? | chk
   if (r.length === 11 && r[1] === 0x02 && r[2] === 0x02 && r[3] === 0x00 && r[4] === 0x05) {
-    return Object.assign({ typ: 'status', akku: r[5] <= 100 ? r[5] : null, modus: r[6], hex: hex(r.slice(5, 10)) }, einheitDeuten(r[7]));
+    return Object.assign({ typ: 'status', akku: r[5] >= 1 && r[5] <= 100 ? r[5] : null, modus: r[6], hex: hex(r.slice(5, 10)) }, einheitDeuten(r[7]));
   }
   // Kurze Meldung des Lasers: f1 | Gruppe | Art | Wert | chk
   if (r.length === 5) return { typ: 'kurz', text: hex(r.slice(1, 4)) };
@@ -234,7 +234,7 @@ function testRahmen() {
 <!-- ===================== Anwendung ===================== -->
 <script>
 'use strict';
-const VERSION = '1.3';
+const VERSION = '1.3.1';
 const $ = id => document.getElementById(id);
 const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // alle 8 s Geräteinfo abfragen: hält den Laser wach (er schaltet sonst nach 2–3 min ab)
 
@@ -371,6 +371,7 @@ function neuerMesswert(d) {
 function messMigrieren(m) {
   if (!m || !Array.isArray(m.werte) || !m.rest) return m;
   const b = m.rest.split(' ').map(h => parseInt(h, 16));
+  if (m.werte.length !== 4 || b.length < 7 || b.slice(0, 7).some(Number.isNaN)) return m;   // unvollständige Rohdaten (fremde Datei): Wert unverändert lassen
   const d = distanzDeuten(m.werte, b.slice(0, 4), b[6], b[5]);
   if (d.haupt > 0) Object.assign(m, { wert_m: d.wert_m, dez: d.dez, zweistrahl: d.zweistrahl, vorn_m: d.vorn_m, hinten_m: d.hinten_m, modus: d.modus, modusName: d.modusName, unsicher: !d.sicher,
     grund: d.fremdeEinheit ? 'gemessen in ' + d.einheitName + ', keine Meter' : d.grund });
