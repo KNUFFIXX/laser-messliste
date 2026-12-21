@@ -6,9 +6,9 @@
 <title>Laser-Messliste</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#182434">
-<link rel="icon" href="icon-192.png"><!-- v1.4 21.12.2026: Werte sichern, kein stilles Überschreiben; v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
+<link rel="icon" href="icon-192.png"><!-- v1.5 21.12.2026: Wert bestätigen („passt, weiter“) statt automatisch weiterspringen; v1.4 21.12.2026: Werte sichern, kein stilles Überschreiben; v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
 <!--
-  Laser-Messliste – Version 1.4 – Stand 21.12.2026
+  Laser-Messliste – Version 1.5 – Stand 21.12.2026
   Einzelseite (HTML + CSS + JS, keine Bibliotheken, kein Build) für Chrome auf Android.
   Bindet das Laser-Entfernungsmessgerät Huepar BLM-100G-BT per Web Bluetooth an und
   legt Messwerte auf einem Grundrissbild an Messstrecken ab.
@@ -26,6 +26,7 @@ button:active{filter:brightness(.8)}
 button:disabled{opacity:.45}
 button.an{background:var(--akt);color:#fff;border-color:var(--akt)}
 button.blau{background:var(--blau);color:#fff;border-color:var(--blau)}
+#hinweis button.gross{flex:1 1 100%;min-height:58px;font-size:20px}
 #kopf{position:sticky;top:0;z-index:20;background:var(--bar);color:#fff;padding:6px 8px;display:grid;grid-template-columns:1fr 1fr;gap:6px}
 #kopf .info{grid-column:1/3;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 #kopf button{min-height:58px;font-size:20px}
@@ -234,7 +235,7 @@ function testRahmen() {
 <!-- ===================== Anwendung ===================== -->
 <script>
 'use strict';
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
 const $ = id => document.getElementById(id);
 const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // alle 8 s Geräteinfo abfragen: hält den Laser wach (er schaltet sonst nach 2–3 min ab)
 
@@ -364,9 +365,8 @@ function neuerMesswert(d) {
   } else if (s) {
     const alt = s.mess;                // nie still überschreiben: der alte Wert wandert nach „ohne Zuordnung“
     if (alt) { alt.ersetzt = s.nr; P.ohne.push(alt); }
-    s.mess = m; letzteNr = s.nr;
-    P.aktiv = naechsteOhneWert(s.nr);
-    toast(alt ? `Strecke ${s.nr}: ${fmtWert(m)} m (vorher ${fmtWert(alt)} m, liegt unter „ohne Zuordnung“)` : `Strecke ${s.nr}: ${fmtWert(m)} m`);
+    s.mess = m; letzteNr = s.nr;       // Strecke bleibt aktiv, bis „passt, weiter“ getippt wird: eine zweite Messung ersetzt nur diesen Wert
+    toast(alt ? `Strecke ${s.nr}: ${fmtWert(m)} m (vorher ${fmtWert(alt)} m, liegt unter „ohne Zuordnung“)` : `Strecke ${s.nr}: ${fmtWert(m)} m – passt?`);
   } else {
     P.ohne.push(m);
     toast(`${fmtWert(m)} m – ohne Zuordnung`);
@@ -810,8 +810,7 @@ function zuordnen(id, s) {
   const m = P.ohne.splice(i, 1)[0];
   if (s.mess) { s.mess.ersetzt = s.nr; P.ohne.push(s.mess); }
   delete m.ersetzt;
-  s.mess = m; zuordnenId = null; letzteNr = s.nr;
-  if (P.aktiv === s.nr) P.aktiv = naechsteOhneWert(s.nr);
+  s.mess = m; zuordnenId = null; letzteNr = s.nr;   // aktiv bleibt, wo es ist: ist es diese Strecke, bietet die Hinweiszeile „passt, weiter“ an
   toast(`${fmtWert(m)} m → Strecke ${s.nr}`); aktualisieren();
 }
 function modusSetzen(m) {
@@ -832,16 +831,26 @@ function hinweisZeigen() {
   } else if (modus === 'zeichnen') h.textContent = zeichenStart ? 'Endpunkt der Strecke antippen' : 'Anfangspunkt der neuen Strecke antippen';
   else if (P.aktiv != null) {
     const s = P.strecken.find(x => x.nr === P.aktiv);
-    h.appendChild(el('span', null, s && s.gesichert ? `Aktiv: Strecke ${P.aktiv} ist gesichert → nächster Messwert landet in „ohne Zuordnung“`
+    if (s && s.mess && !s.gesichert) {   // Wert da, noch nicht bestätigt: erst „passt, weiter“ sichert ihn und geht zur nächsten leeren Strecke
+      h.appendChild(el('span', null, `Strecke ${s.nr}${s.name ? ' – ' + s.name : ''}: ${fmtWert(s.mess)} m. Nochmal messen ersetzt den Wert.`));
+      h.appendChild(knopf('✓ passt, weiter', () => passt(s), 'blau gross'));
+    } else h.appendChild(el('span', null, s && s.gesichert ? `Aktiv: Strecke ${P.aktiv} ist gesichert → nächster Messwert landet in „ohne Zuordnung“`
       : `Aktiv: Strecke ${P.aktiv}${s && s.name ? ' – ' + s.name : ''} → nächster Messwert landet dort`));
   } else h.appendChild(el('span', null, 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“'));
   // letzte Messung sichern: gesicherte Werte kann ein neuer Messwert nicht mehr ersetzen
   const l = zuordnenId == null && modus !== 'zeichnen' ? P.strecken.find(x => x.nr === letzteNr) : null;
-  if (l && l.mess && !l.gesichert) h.appendChild(knopf(`🔒 Strecke ${l.nr} (${fmtWert(l.mess)} m) sichern`, () => sichern(l, true), 'blau'));
+  if (l && l.mess && !l.gesichert && l.nr !== P.aktiv) h.appendChild(knopf(`🔒 Strecke ${l.nr} (${fmtWert(l.mess)} m) sichern`, () => sichern(l, true), 'blau'));
+}
+function passt(s) {
+  if (!s.mess) return;
+  s.gesichert = true;
+  const n = naechsteOhneWert(s.nr); P.aktiv = n;
+  toast(n == null ? `Strecke ${s.nr} gesichert – alle Strecken haben einen Wert` : `Strecke ${s.nr} gesichert → weiter mit Strecke ${n}`); aktualisieren();
 }
 function sichern(s, an) {
   if (an && !s.mess) return;
   s.gesichert = !!an;
+  if (an && P.aktiv === s.nr) P.aktiv = naechsteOhneWert(s.nr);   // aktive Strecke über die Karte gesichert: wie „passt, weiter“
   toast(an ? `Strecke ${s.nr} gesichert` : `Strecke ${s.nr} entsichert`); aktualisieren();
 }
 function messText(m) {
