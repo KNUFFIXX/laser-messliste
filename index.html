@@ -6,9 +6,9 @@
 <title>Laser-Messliste</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#182434">
-<link rel="icon" href="icon-192.png"><!-- v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
+<link rel="icon" href="icon-192.png"><!-- v1.4 21.12.2026: Werte sichern, kein stilles Überschreiben; v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
 <!--
-  Laser-Messliste – Version 1.3 – Stand 17.12.2026
+  Laser-Messliste – Version 1.4 – Stand 21.12.2026
   Einzelseite (HTML + CSS + JS, keine Bibliotheken, kein Build) für Chrome auf Android.
   Bindet das Laser-Entfernungsmessgerät Huepar BLM-100G-BT per Web Bluetooth an und
   legt Messwerte auf einem Grundrissbild an Messstrecken ab.
@@ -234,7 +234,7 @@ function testRahmen() {
 <!-- ===================== Anwendung ===================== -->
 <script>
 'use strict';
-const VERSION = '1.3.1';
+const VERSION = '1.4.0';
 const $ = id => document.getElementById(id);
 const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // alle 8 s Geräteinfo abfragen: hält den Laser wach (er schaltet sonst nach 2–3 min ab)
 
@@ -246,6 +246,7 @@ let winkelAnzahl = 0;
 let modus = 'auswahl';                // 'auswahl' | 'zeichnen'
 let zeichenStart = null;              // erster Punkt beim Zeichnen (Bildpixel)
 let zuordnenId = null;                // ID eines Werts „ohne Zuordnung“, der per Tap zugeordnet wird
+let letzteNr = null;                  // Strecke, an der zuletzt ein Messwert gelandet ist (für „sichern“ in der Hinweiszeile)
 const view = { s: 1, ox: 0, oy: 0 };  // Bildschirm = Bild * s + o (CSS-Pixel)
 
 function neuesProjekt(name) {
@@ -356,10 +357,16 @@ function neuerMesswert(d) {
   // Unsichere Werte (unbekannter Messmodus, unklare Einheit) nie von selbst einer Strecke zuordnen
   if (m.unsicher) banner(`Wert nicht zugeordnet: ${m.grund}. Bitte mit dem Laser-Display vergleichen und bei Bedarf von Hand zuordnen.`, 'gelb');
   const s = m.unsicher ? null : P.strecken.find(s => s.nr === P.aktiv);
-  if (s) {
-    s.mess = m;
+  if (s && s.gesichert) {              // gesicherte Strecke: Wert bleibt, der neue kommt nach „ohne Zuordnung“
+    P.ohne.push(m);
+    if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    toast(`Strecke ${s.nr} ist gesichert – ${fmtWert(m)} m liegt unter „ohne Zuordnung“`);
+  } else if (s) {
+    const alt = s.mess;                // nie still überschreiben: der alte Wert wandert nach „ohne Zuordnung“
+    if (alt) { alt.ersetzt = s.nr; P.ohne.push(alt); }
+    s.mess = m; letzteNr = s.nr;
     P.aktiv = naechsteOhneWert(s.nr);
-    toast(`Strecke ${s.nr}: ${fmtWert(m)} m`);
+    toast(alt ? `Strecke ${s.nr}: ${fmtWert(m)} m (vorher ${fmtWert(alt)} m, liegt unter „ohne Zuordnung“)` : `Strecke ${s.nr}: ${fmtWert(m)} m`);
   } else {
     P.ohne.push(m);
     toast(`${fmtWert(m)} m – ohne Zuordnung`);
@@ -597,7 +604,7 @@ async function projektOeffnen(name) {
   let p = null; try { p = JSON.parse(localStorage.getItem('lml.p.' + name)); } catch (e) {}
   P = Object.assign(neuesProjekt(name), p || {}); P.name = name;
   P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);
-  zeichenStart = null; zuordnenId = null;
+  zeichenStart = null; zuordnenId = null; letzteNr = null;
   const url = await bildHolen(name);
   if (url) await planSetzen(url, false); else { planBild = null; planDataURL = ''; }
   speichernJetzt(); projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen();
@@ -622,7 +629,7 @@ async function projektNeu() {
   const name = (prompt('Name des neuen Projekts:', vorschlag) || '').trim();
   if (!name) return;
   if (projektListe().includes(name)) { alert('Name existiert schon.'); return; }
-  speichernJetzt(); P = neuesProjekt(name); planBild = null; planDataURL = '';
+  speichernJetzt(); P = neuesProjekt(name); planBild = null; planDataURL = ''; letzteNr = null;
   speichernJetzt(); projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen();
 }
 async function projektLoeschen() {
@@ -660,12 +667,12 @@ async function jsonLaden(text) {
   if (!o || !Array.isArray(o.strecken)) { alert('Keine „strecken“ in der Datei gefunden.'); return; }
   if ((P.strecken.length || P.ohne.length) && !confirm('Vorhandene Strecken und Werte in diesem Projekt ersetzen?')) return;
   P.strecken = o.strecken.map((s, i) => ({ nr: Number(s.nr) || i + 1, name: s.name || '',
-    x1: +s.x1, y1: +s.y1, x2: +s.x2, y2: +s.y2, soll: (s.soll == null || s.soll === '') ? null : +s.soll, mess: s.mess || null }));
+    x1: +s.x1, y1: +s.y1, x2: +s.x2, y2: +s.y2, soll: (s.soll == null || s.soll === '') ? null : +s.soll, mess: s.mess || null, gesichert: !!(s.gesichert && s.mess) }));
   P.ohne = Array.isArray(o.ohne) ? o.ohne : [];
   P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);   // Exporte aus Version 1.1
   if (Array.isArray(o.log)) P.log = o.log;
   P.naechsteId = Math.max(1, ...P.strecken.map(s => s.mess ? s.mess.id + 1 : 1), ...P.ohne.map(m => m.id + 1));
-  P.aktiv = naechsteOhneWert(0);
+  P.aktiv = naechsteOhneWert(0); letzteNr = null;
   if (o.plan) await planSetzen(o.plan, true);
   else if (!planBild) {  // kein Bild: Zeichenfläche an die Koordinaten anpassen
     P.planW = Math.max(1000, ...P.strecken.map(s => Math.max(s.x1, s.x2) * 1.05));
@@ -720,7 +727,7 @@ function szene(c, T, u, exportModus) {
     // Beschriftung mittig
     const zeilen = [];
     if (s.mess) {
-      zeilen.push({ t: fmtWert(s.mess) + ' m', gr: 17, fett: true });
+      zeilen.push({ t: (s.gesichert ? '🔒 ' : '') + fmtWert(s.mess) + ' m', gr: 17, fett: true });
       if (s.mess.zweistrahl) zeilen.push({ t: teilText(s.mess), gr: 11 });
       const a = abwCm(s); if (a != null) zeilen.push({ t: 'Abw. ' + fmtAbw(a), gr: 11, fett: true, farbe: Math.abs(a) > 5 ? '#d00' : '#0a7d2c' });
     } else if (s.name) zeilen.push({ t: s.name, gr: 11 });
@@ -798,10 +805,12 @@ function tippen(x, y) {
 function zuordnen(id, s) {
   const i = P.ohne.findIndex(m => m.id === id);
   if (i < 0) { zuordnenId = null; aktualisieren(); return; }
+  if (s.gesichert) { toast(`Strecke ${s.nr} ist gesichert – erst entsichern`); return; }
   if (s.mess && !confirm(`Strecke ${s.nr} hat schon ${fmtWert(s.mess)} m. Ersetzen? (Der alte Wert kommt nach „ohne Zuordnung“.)`)) return;
   const m = P.ohne.splice(i, 1)[0];
-  if (s.mess) P.ohne.push(s.mess);
-  s.mess = m; zuordnenId = null;
+  if (s.mess) { s.mess.ersetzt = s.nr; P.ohne.push(s.mess); }
+  delete m.ersetzt;
+  s.mess = m; zuordnenId = null; letzteNr = s.nr;
   if (P.aktiv === s.nr) P.aktiv = naechsteOhneWert(s.nr);
   toast(`${fmtWert(m)} m → Strecke ${s.nr}`); aktualisieren();
 }
@@ -823,11 +832,20 @@ function hinweisZeigen() {
   } else if (modus === 'zeichnen') h.textContent = zeichenStart ? 'Endpunkt der Strecke antippen' : 'Anfangspunkt der neuen Strecke antippen';
   else if (P.aktiv != null) {
     const s = P.strecken.find(x => x.nr === P.aktiv);
-    h.textContent = `Aktiv: Strecke ${P.aktiv}${s && s.name ? ' – ' + s.name : ''} → nächster Messwert landet dort`;
-  } else h.textContent = 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“';
+    h.appendChild(el('span', null, s && s.gesichert ? `Aktiv: Strecke ${P.aktiv} ist gesichert → nächster Messwert landet in „ohne Zuordnung“`
+      : `Aktiv: Strecke ${P.aktiv}${s && s.name ? ' – ' + s.name : ''} → nächster Messwert landet dort`));
+  } else h.appendChild(el('span', null, 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“'));
+  // letzte Messung sichern: gesicherte Werte kann ein neuer Messwert nicht mehr ersetzen
+  const l = zuordnenId == null && modus !== 'zeichnen' ? P.strecken.find(x => x.nr === letzteNr) : null;
+  if (l && l.mess && !l.gesichert) h.appendChild(knopf(`🔒 Strecke ${l.nr} (${fmtWert(l.mess)} m) sichern`, () => sichern(l, true), 'blau'));
+}
+function sichern(s, an) {
+  if (an && !s.mess) return;
+  s.gesichert = !!an;
+  toast(an ? `Strecke ${s.nr} gesichert` : `Strecke ${s.nr} entsichert`); aktualisieren();
 }
 function messText(m) {
-  return `${m.unsicher ? 'PRÜFEN: ' + (m.grund || 'Einheit unklar') + ' · ' : ''}${!m.zweistrahl && m.modusName ? m.modusName + ' · ' : ''}${m.zweistrahl ? 'vorn + hinten: ' + teilText(m) + ' m · ' : ''}Winkel X ${fmtGrad(m.wx)} / Y ${fmtGrad(m.wy)} · ${fmtZeit(m.zeit)}`;
+  return `${m.ersetzt != null ? 'vorher an Strecke ' + m.ersetzt + ' · ' : ''}${m.unsicher ? 'PRÜFEN: ' + (m.grund || 'Einheit unklar') + ' · ' : ''}${!m.zweistrahl && m.modusName ? m.modusName + ' · ' : ''}${m.zweistrahl ? 'vorn + hinten: ' + teilText(m) + ' m · ' : ''}Winkel X ${fmtGrad(m.wx)} / Y ${fmtGrad(m.wy)} · ${fmtZeit(m.zeit)}`;
 }
 function listenZeigen() {
   const ol = $('ohneListe'); ol.innerHTML = ''; $('ohneBox').hidden = !P.ohne.length;
@@ -849,15 +867,17 @@ function listenZeigen() {
     name.oninput = () => { s.name = name.value; speichern(); zeichnen(); };
     kz.appendChild(nr); kz.appendChild(name); k.appendChild(kz);
     if (s.mess) {
-      const w = el('div', 'wert', fmtWert(s.mess) + ' m');
+      const w = el('div', 'wert', (s.gesichert ? '🔒 ' : '') + fmtWert(s.mess) + ' m');
       const a = abwCm(s);
       if (a != null) { const sp = el('span', Math.abs(a) > 5 ? 'rotText' : 'klein', `  Soll ${fmtM(s.soll)} m → ${fmtAbw(a)}`); sp.style.fontSize = '16px'; w.appendChild(sp); }
       k.appendChild(w); k.appendChild(el('div', 'klein', messText(s.mess)));
     } else k.appendChild(el('div', 'klein', 'noch kein Wert' + (s.soll != null ? ` · Soll ${fmtM(s.soll)} m` : '')));
     const kn = el('div', 'knoepfe');
-    kn.appendChild(knopf('nochmal messen', () => { P.aktiv = s.nr; modusSetzen('auswahl'); aktualisieren(); toast(`Strecke ${s.nr} aktiv`); }, 'blau'));
-    kn.appendChild(knopf('Wert löschen', () => { if (s.mess && confirm(`Wert von Strecke ${s.nr} löschen?`)) { s.mess = null; aktualisieren(); } }));
-    kn.appendChild(knopf('Strecke löschen', () => { if (confirm(`Strecke ${s.nr} löschen?`)) { P.strecken = P.strecken.filter(x => x !== s); if (P.aktiv === s.nr) P.aktiv = null; aktualisieren(); } }));
+    const gesperrt = () => { if (s.gesichert) toast(`Strecke ${s.nr} ist gesichert – erst entsichern`); return !!s.gesichert; };
+    if (s.mess) kn.appendChild(knopf(s.gesichert ? '🔓 entsichern' : '🔒 sichern', () => sichern(s, !s.gesichert), s.gesichert ? '' : 'blau'));
+    kn.appendChild(knopf('nochmal messen', () => { if (gesperrt()) return; P.aktiv = s.nr; modusSetzen('auswahl'); aktualisieren(); toast(`Strecke ${s.nr} aktiv`); }, s.mess ? '' : 'blau'));
+    kn.appendChild(knopf('Wert löschen', () => { if (gesperrt()) return; if (s.mess && confirm(`Wert von Strecke ${s.nr} löschen?`)) { s.mess = null; aktualisieren(); } }));
+    kn.appendChild(knopf('Strecke löschen', () => { if (gesperrt()) return; if (confirm(`Strecke ${s.nr} löschen?`)) { P.strecken = P.strecken.filter(x => x !== s); if (P.aktiv === s.nr) P.aktiv = null; aktualisieren(); } }));
     k.appendChild(kn); sl.appendChild(k);
   }
 }
