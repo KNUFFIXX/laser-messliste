@@ -387,7 +387,7 @@ function neuerMesswert(d) {
   // Unsichere Werte (unbekannter Messmodus, unklare Einheit) nie von selbst einer Strecke zuordnen
   if (m.unsicher) banner(`Wert nicht zugeordnet: ${m.grund}. Bitte mit dem Laser-Display vergleichen und bei Bedarf von Hand zuordnen.`, 'gelb');
   if (modus === 'anpassen') modusSetzen('auswahl');   // damit „passt, weiter“ erscheint
-  const s = m.unsicher ? null : P.strecken.find(s => s.nr === P.aktiv);
+  const s = m.unsicher || modus === 'fotoOrt' ? null : P.strecken.find(s => s.nr === P.aktiv);   // während der Ortswahl ist nicht klar, was gemessen wird
   if (s && s.gesichert) {              // gesicherte Strecke: Wert bleibt, der neue kommt nach „ohne Zuordnung“
     P.ohne.push(m);
     if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
@@ -608,8 +608,13 @@ const IDB = {
 const projektListe = () => { try { return JSON.parse(localStorage.getItem('lml.projekte')) || []; } catch (e) { return []; } };
 let speicherTimer = null, geaendert = false, standText = null;   // standText: zuletzt gelesener oder geschriebener Stand des Projekts
 function speichern() { geaendert = true; clearTimeout(speicherTimer); speicherTimer = setTimeout(speichernJetzt, 400); }
-function speichernJetzt() {
+// P.stand zählt jede Änderung: so ist erkennbar, welcher von zwei Tabs den neueren Stand hat (Fassung 1.5 zählt nicht, ihr Stand gilt als älter)
+const standVon = t => { try { return JSON.parse(t).stand || 0; } catch (e) { return 0; } };
+function speichernJetzt(nurGelesen) {
   clearTimeout(speicherTimer);
+  const da = localStorage.getItem('lml.p.' + P.name), fremd = da != null && da !== standText ? standVon(da) : 0;
+  if (document.visibilityState !== 'visible' && standText != null && (fremd > (P.stand || 0) || (da == null && !projektListe().includes(P.name)))) { geaendert = false; return; }   // verdeckter Tab mit altem Stand schreibt nicht
+  if (nurGelesen !== true) P.stand = Math.max(P.stand || 0, fremd) + 1;
   const schreiben = () => {
     const text = JSON.stringify(P);
     localStorage.setItem('lml.p.' + P.name, text); standText = text; geaendert = false;
@@ -626,6 +631,7 @@ async function standPruefen() {
   const jetzt = localStorage.getItem('lml.p.' + P.name);
   if (jetzt === standText) return;
   if (jetzt == null && !projektListe().length) return;
+  if (jetzt != null && standVon(jetzt) < (P.stand || 0)) { speichernJetzt(); return; }   // der andere Tab hat Älteres geschrieben: eigenen Stand wiederherstellen
   await projektOeffnen(jetzt == null ? projektListe()[0] : P.name); toast('Stand aus einem anderen Laser-Tab übernommen');
 }
 async function bildSpeichern(name, url) {
@@ -641,7 +647,8 @@ async function bildHolen(name) {
 
 // ---------- Projekte ----------
 async function projektOeffnen(name) {
-  let p = null; try { p = JSON.parse(localStorage.getItem('lml.p.' + name)); } catch (e) {}
+  const text = localStorage.getItem('lml.p.' + name); let p = null; try { p = JSON.parse(text); } catch (e) {}
+  clearTimeout(speicherTimer); geaendert = false; standText = text;
   P = Object.assign(neuesProjekt(name), p || {}); P.name = name;
   P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);
   if (!Array.isArray(P.fotos)) P.fotos = [];
@@ -650,7 +657,8 @@ async function projektOeffnen(name) {
   if (url) await planSetzen(url, false); else { planBild = null; planDataURL = ''; }
   const a = P.strecken.find(s => s.nr === P.aktiv);
   if (a && ort(a)) await flaecheZeigen(ort(a));
-  speichernJetzt(); projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen();
+  if (!projektListe().includes(name)) speichernJetzt(true);
+  projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen(); speichernJetzt(true);   // nur geöffnet, nichts geändert: Zähler bleibt
 }
 function flaecheZurueck() { flaeche = null; fotoBild = null; aktivMerker = {}; fotoOrtId = null; griff = null; modusSetzen('auswahl'); }
 function projektWahlFuellen() {
@@ -884,7 +892,7 @@ function ziehen(p) {
   if (!flaeche) { const qx = Math.abs(x - fx), qy = Math.abs(y - fy);      // auf dem Plan: fast gerade rastet ein
     if (qy < qx && qy * view.s < 7) y = fy; else if (qx < qy && qx * view.s < 7) x = fx; }
   if (a) { s.x1 = runde(x); s.y1 = runde(y); } else { s.x2 = runde(x); s.y2 = runde(y); }
-  geaendert = true; zeichnen();
+  speichern(); zeichnen();
 }
 function geradeStellen(s) {
   if (Math.abs(s.x2 - s.x1) >= Math.abs(s.y2 - s.y1)) s.y1 = s.y2 = runde((s.y1 + s.y2) / 2); else s.x1 = s.x2 = runde((s.x1 + s.x2) / 2);
@@ -966,9 +974,10 @@ async function flaecheZeigen(id) {
   modusSetzen('auswahl'); einpassen(); aktualisieren(); return true;
 }
 async function aktivieren(nr) {        // Strecke aktiv setzen und ihre Fläche zeigen
+  if (modus === 'anpassen') modusSetzen('auswahl');   // sonst gälte „zurück“ für die falsche Strecke
   const s = P.strecken.find(x => x.nr === nr);
-  if (s && ort(s) !== flaeche && !await flaecheZeigen(ort(s))) return;
-  P.aktiv = nr; aktualisieren();
+  if (s && ort(s) !== flaeche && !await flaecheZeigen(ort(s))) { aktualisieren(); return false; }
+  P.aktiv = nr; aktualisieren(); return true;
 }
 async function fotoGewaehlt(ev) {
   const datei = ev.target.files[0]; ev.target.value = ''; if (!datei) return;
@@ -982,7 +991,7 @@ async function fotoGewaehlt(ev) {
   } catch (e) { alert('Das Foto konnte nicht gelesen werden.'); return; }
   const id = fotoId();
   try { await IDB.set('foto:' + id, url); } catch (e) { alert('Das Foto konnte nicht gespeichert werden. Ist der Speicher voll?'); return; }
-  if (P !== proj) { await IDB.del('foto:' + id); return; }
+  if (P !== proj) { await IDB.del('foto:' + id); alert('Das Foto wurde verworfen, weil inzwischen ein anderes Projekt offen ist. Bitte noch einmal aufnehmen.'); return; }
   P.fotos.push({ id, nr: Math.max(0, ...P.fotos.map(f => f.nr)) + 1, x: null, y: null, w, h, notiz: '', zeit: new Date().toISOString(), thumb });
   speichernJetzt(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   await ortWaehlen(id);
@@ -1049,6 +1058,7 @@ function hinweisZeigen() {
 }
 function passt(s) {
   if (!s.mess) return;
+  if (modus === 'anpassen') modusSetzen('auswahl');
   s.gesichert = true;
   const n = naechsteOhneWert(s.nr), z = P.strecken.find(x => x.nr === n);
   toast(n == null ? `Strecke ${s.nr} gesichert – alle Strecken haben einen Wert` : `Strecke ${s.nr} gesichert → weiter mit Strecke ${n}${ort(z) !== ort(s) ? ' (' + ortText(z) + ')' : ''}`);
@@ -1093,7 +1103,7 @@ function listenZeigen() {
     const kn = el('div', 'knoepfe');
     const gesperrt = () => { if (s.gesichert) toast(`Strecke ${s.nr} ist gesichert – erst entsichern`); return !!s.gesichert; };
     if (s.mess) kn.appendChild(knopf(s.gesichert ? '🔓 entsichern' : '🔒 sichern', () => sichern(s, !s.gesichert), s.gesichert ? '' : 'blau'));
-    kn.appendChild(knopf('nochmal messen', () => { if (gesperrt()) return; modusSetzen('auswahl'); aktivieren(s.nr); toast(`Strecke ${s.nr} aktiv`); }, s.mess ? '' : 'blau'));
+    kn.appendChild(knopf('nochmal messen', () => { if (gesperrt()) return; modusSetzen('auswahl'); aktivieren(s.nr).then(da => { if (da) toast(`Strecke ${s.nr} aktiv`); }); }, s.mess ? '' : 'blau'));
     kn.appendChild(knopf('Wert löschen', () => { if (gesperrt()) return; if (s.mess && confirm(`Wert von Strecke ${s.nr} löschen?`)) { s.mess = null; aktualisieren(); } }));
     kn.appendChild(knopf('📝 Notiz', () => notizOeffnen('Strecke ' + s.nr, s)));
     kn.appendChild(knopf('Strecke löschen', () => streckeLoeschen(s)));
