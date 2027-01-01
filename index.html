@@ -6,9 +6,9 @@
 <title>Laser-Messliste</title>
 <link rel="manifest" href="manifest.webmanifest">
 <meta name="theme-color" content="#182434">
-<link rel="icon" href="icon-192.png"><!-- v1.5 21.12.2026: Wert bestätigen („passt, weiter“) statt automatisch weiterspringen; v1.4 21.12.2026: Werte sichern, kein stilles Überschreiben; v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
+<link rel="icon" href="icon-192.png"><!-- v1.6 01.01.2027: Strecken anpassen, gerade stellen und am Plan löschen; Notizen; Fotos mit eigenen Strecken und Ort auf dem Plan; ohne Zoom-Tasten; mehrere offene Tabs überschreiben sich nicht mehr; v1.5 21.12.2026: Wert bestätigen („passt, weiter“) statt automatisch weiterspringen; v1.4 21.12.2026: Werte sichern, kein stilles Überschreiben; v1.3 17.12.2026: alle fünf Messmodi, Akku-Anzeige; v1.2: Verbindungsaufbau mit Wiederholung, Einheit und Stellen aus dem Paket, Winkelstrom -->
 <!--
-  Laser-Messliste – Version 1.5 – Stand 21.12.2026
+  Laser-Messliste – Version 1.6 – Stand 01.01.2027
   Einzelseite (HTML + CSS + JS, keine Bibliotheken, kein Build) für Chrome auf Android.
   Bindet das Laser-Entfernungsmessgerät Huepar BLM-100G-BT per Web Bluetooth an und
   legt Messwerte auf einem Grundrissbild an Messstrecken ab.
@@ -41,7 +41,7 @@ button.blau{background:var(--blau);color:#fff;border-color:var(--blau)}
 .zeile{display:flex;gap:6px;padding:6px 8px;flex-wrap:wrap;align-items:center}
 .zeile input[type=text]{flex:1;min-width:120px}
 #planBox{position:relative;margin:0 8px;border:2px solid #9aa5b1;border-radius:8px;overflow:hidden;background:#cfd6dd}
-#plan{display:block;width:100%;height:58vh;touch-action:none}
+#plan{display:block;width:100%;height:54vh;touch-action:none}
 #hinweis{margin:6px 8px;padding:8px 10px;background:#fff;border-radius:8px;min-height:44px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 h2{font-size:19px;margin:14px 8px 6px}
 .karte{background:#fff;margin:6px 8px;padding:8px 10px;border-radius:10px;border:2px solid transparent}
@@ -58,7 +58,16 @@ details{margin:12px 8px;background:#fff;border-radius:10px;padding:6px 10px}
 summary{min-height:44px;display:flex;align-items:center;font-weight:600}
 #roh{font-family:monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:50vh;overflow:auto}
 #roh .falsch{color:var(--bad)}#roh .tx{color:#0b6bcb}
-#toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#111;color:#fff;padding:14px 20px;border-radius:12px;font-size:20px;font-weight:700;z-index:50;display:none;max-width:92vw;text-align:center}
+.fotoKarte{display:flex;gap:10px;align-items:flex-start}
+.fotoKarte img{width:92px;height:92px;object-fit:cover;border-radius:8px;background:#cfd6dd;flex:none}
+.fotoKarte>div{flex:1;min-width:0}
+.notiz{font-size:16px;margin-top:4px;padding:6px 8px;background:#fff8dc;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}
+#hinweis .reihe{display:flex;gap:6px;flex:1 1 100%}
+#hinweis .reihe button{flex:1;padding:0 6px;font-size:16px}
+#notizBox{position:fixed;left:0;right:0;top:0;z-index:60;background:#fff;padding:10px;box-shadow:0 6px 24px rgba(0,0,0,.45)}
+#notizBox[hidden],#fotoZeile[hidden]{display:none}
+#notizText{width:100%;min-height:120px;font:inherit;font-size:19px;padding:10px;border:2px solid var(--blau);border-radius:10px}
+#toast{position:fixed;left:50%;top:126px;width:max-content;pointer-events:none;transform:translateX(-50%);background:#111;color:#fff;padding:14px 20px;border-radius:12px;font-size:20px;font-weight:700;z-index:50;display:none;max-width:92vw;text-align:center}
 </style>
 </head>
 <body>
@@ -73,15 +82,19 @@ summary{min-height:44px;display:flex;align-items:center;font-weight:600}
   <input type="text" id="projektName" placeholder="Projektname" aria-label="Projektname">
   <select id="projektWahl" aria-label="Projekt wechseln"></select>
   <button id="btnNeuProjekt">Neu</button>
-</div>
-<div class="zeile">
   <button id="btnPlan">Plan laden</button>
   <input type="file" id="dateiPlan" accept="image/*,.json" hidden>
+</div>
+<div class="zeile">
   <button id="btnAuswahl" class="an">Auswählen</button>
   <button id="btnZeichnen">Strecke zeichnen</button>
-  <button id="btnZoomAus" aria-label="verkleinern">−</button>
-  <button id="btnZoomEin" aria-label="vergrößern">+</button>
-  <button id="btnEinpassen">Breite</button>
+  <button id="btnFoto">📷 Foto</button>
+  <input type="file" id="dateiFoto" accept="image/*" capture="environment" hidden>
+</div>
+<div class="zeile" id="fotoZeile" hidden>
+  <button id="btnZumPlan" class="blau">← Zum Plan</button>
+  <b id="fotoTitel" style="flex:1"></b>
+  <button id="btnFotoNotiz">📝 Notiz</button>
 </div>
 <div id="planBox"><canvas id="plan"></canvas></div>
 <div id="hinweis"></div>
@@ -89,6 +102,8 @@ summary{min-height:44px;display:flex;align-items:center;font-weight:600}
 <div id="ohneBox" hidden><h2>Werte ohne Zuordnung</h2><div id="ohneListe"></div></div>
 <h2>Strecken</h2>
 <div id="streckenListe"></div>
+
+<div id="fotoBox" hidden><h2>Fotos</h2><div id="fotoListe"></div></div>
 
 <h2>Export</h2>
 <div class="zeile">
@@ -103,6 +118,10 @@ summary{min-height:44px;display:flex;align-items:center;font-weight:600}
   <div id="roh"></div>
 </details>
 <div id="toast"></div>
+<div id="notizBox" hidden>
+  <div style="display:flex;gap:8px;align-items:center;margin-bottom:8px"><b id="notizTitel" style="flex:1"></b><button id="btnNotizFertig" class="blau">✓ fertig</button></div>
+  <textarea id="notizText" lang="de" autocapitalize="sentences" placeholder="Tippen oder über das Mikrofon der Tastatur sprechen"></textarea>
+</div>
 
 <!-- ===================== Protokoll (reine Funktionen, ohne DOM – mit node testbar) ===================== -->
 <script id="protokoll">
@@ -235,7 +254,7 @@ function testRahmen() {
 <!-- ===================== Anwendung ===================== -->
 <script>
 'use strict';
-const VERSION = '1.5.0';
+const VERSION = '1.6.0';
 const $ = id => document.getElementById(id);
 const LOG_ANZEIGE = 200, LOG_SPEICHER = 1000, KEEPALIVE_MS = 8000;  // alle 8 s Geräteinfo abfragen: hält den Laser wach (er schaltet sonst nach 2–3 min ab)
 
@@ -244,15 +263,25 @@ let P = null;                         // aktuelles Projekt
 let planBild = null, planDataURL = '';
 let winkel = { x: null, y: null, t: 0 };
 let winkelAnzahl = 0;
-let modus = 'auswahl';                // 'auswahl' | 'zeichnen'
+let modus = 'auswahl';                // 'auswahl' | 'zeichnen' | 'anpassen' (aktive Strecke) | 'fotoOrt' (Ort des neuen Fotos antippen)
 let zeichenStart = null;              // erster Punkt beim Zeichnen (Bildpixel)
 let zuordnenId = null;                // ID eines Werts „ohne Zuordnung“, der per Tap zugeordnet wird
 let letzteNr = null;                  // Strecke, an der zuletzt ein Messwert gelandet ist (für „sichern“ in der Hinweiszeile)
+let flaeche = null, fotoBild = null;  // gezeigte Fläche: null = Plan, sonst ID eines Fotos; fotoBild = das geladene Foto
+let aktivMerker = {};                 // je Fläche die zuletzt aktive Strecke
+let fotoOrtId = null;                 // Foto, dessen Ort auf dem Plan gerade gewählt wird
+let griff = null, anpassVorher = null;// gezogener Endpunkt; Lage der Strecke vor dem Anpassen
 const view = { s: 1, ox: 0, oy: 0 };  // Bildschirm = Bild * s + o (CSS-Pixel)
 
 function neuesProjekt(name) {
-  return { version: VERSION, name, planW: 1000, planH: 700, strecken: [], ohne: [], log: [], aktiv: null, naechsteId: 1 };
+  return { version: VERSION, name, planW: 1000, planH: 700, strecken: [], ohne: [], fotos: [], log: [], aktiv: null, naechsteId: 1 };
 }
+// Strecken liegen auf dem Plan (foto leer) oder in einem Foto (foto = ID); die Nummern gelten im ganzen Projekt
+const ort = s => s.foto || null;
+const fotoVon = id => P.fotos.find(f => f.id === id) || null;
+const ortText = s => { if (!ort(s)) return 'Plan'; const f = fotoVon(s.foto); return f ? 'Foto ' + f.nr : 'Foto fehlt'; };
+const flW = () => { const f = flaeche && fotoVon(flaeche); return f ? f.w : P.planW; };
+const flH = () => { const f = flaeche && fotoVon(flaeche); return f ? f.h : P.planH; };
 
 // ---------- Formatierung ----------
 const fmtM = (v, dez = 3) => v.toLocaleString('de-DE', { minimumFractionDigits: dez, maximumFractionDigits: dez });
@@ -357,6 +386,7 @@ function neuerMesswert(d) {
   piep();
   // Unsichere Werte (unbekannter Messmodus, unklare Einheit) nie von selbst einer Strecke zuordnen
   if (m.unsicher) banner(`Wert nicht zugeordnet: ${m.grund}. Bitte mit dem Laser-Display vergleichen und bei Bedarf von Hand zuordnen.`, 'gelb');
+  if (modus === 'anpassen') modusSetzen('auswahl');   // damit „passt, weiter“ erscheint
   const s = m.unsicher ? null : P.strecken.find(s => s.nr === P.aktiv);
   if (s && s.gesichert) {              // gesicherte Strecke: Wert bleibt, der neue kommt nach „ohne Zuordnung“
     P.ohne.push(m);
@@ -384,10 +414,11 @@ function messMigrieren(m) {
     grund: d.fremdeEinheit ? 'gemessen in ' + d.einheitName + ', keine Meter' : d.grund });
   return m;
 }
-// nächste Strecke ohne Wert nach Nr (mit Umlauf); keine → null
+// nächste Strecke ohne Wert nach Nr (mit Umlauf), zuerst auf derselben Fläche, dann auf dem Plan, dann in Fotos; keine → null
 function naechsteOhneWert(nr) {
-  const offen = P.strecken.filter(s => !s.mess).sort((a, b) => a.nr - b.nr);
-  return (offen.find(s => s.nr > nr) || offen[0] || { nr: null }).nr;
+  const von = P.strecken.find(s => s.nr === nr), fl = von ? ort(von) : flaeche;
+  const offen = P.strecken.filter(s => !s.mess).sort((a, b) => a.nr - b.nr), hier = offen.filter(s => ort(s) === fl);
+  return (hier.find(s => s.nr > nr) || hier[0] || offen.find(s => !ort(s)) || offen[0] || { nr: null }).nr;
 }
 
 // ---------- Bluetooth ----------
@@ -558,7 +589,7 @@ function senden(bytes, notiz) {
 // Bildschirm während der Verbindung anlassen (sonst schläft Bluetooth im Hintergrund ein)
 function wachLoslassen() { try { if (ble.wakeLock) ble.wakeLock.release(); } catch (e) {} ble.wakeLock = null; }
 async function wachBleiben() { try { if (navigator.wakeLock && ble.verbunden) ble.wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') wachBleiben(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wachBleiben(); standPruefen(); } });
 
 // ---------- Speichern (localStorage für Daten, IndexedDB für das Bild) ----------
 const IDB = {
@@ -575,18 +606,27 @@ const IDB = {
   del(k) { return this.tx('readwrite', s => s.delete(k)); }
 };
 const projektListe = () => { try { return JSON.parse(localStorage.getItem('lml.projekte')) || []; } catch (e) { return []; } };
-let speicherTimer = null;
-function speichern() { clearTimeout(speicherTimer); speicherTimer = setTimeout(speichernJetzt, 400); }
+let speicherTimer = null, geaendert = false, standText = null;   // standText: zuletzt gelesener oder geschriebener Stand des Projekts
+function speichern() { geaendert = true; clearTimeout(speicherTimer); speicherTimer = setTimeout(speichernJetzt, 400); }
 function speichernJetzt() {
   clearTimeout(speicherTimer);
   const schreiben = () => {
-    localStorage.setItem('lml.p.' + P.name, JSON.stringify(P));
+    const text = JSON.stringify(P);
+    localStorage.setItem('lml.p.' + P.name, text); standText = text; geaendert = false;
     localStorage.setItem('lml.aktuell', P.name);
     const l = projektListe(); if (!l.includes(P.name)) { l.push(P.name); localStorage.setItem('lml.projekte', JSON.stringify(l)); }
   };
   try { schreiben(); }
   catch (e) { P.log = P.log.slice(-LOG_ANZEIGE);  // zu groß → Protokoll kürzen und erneut versuchen
     try { schreiben(); } catch (e2) { toast('Speichern fehlgeschlagen – bitte exportieren!'); } }
+}
+// Mehrere offene Tabs: Hat ein anderer Tab dieses Projekt inzwischen geändert, dessen Stand übernehmen statt ihn zu überschreiben
+async function standPruefen() {
+  if (!P || geaendert || standText == null || document.visibilityState !== 'visible' || !$('notizBox').hidden) return;
+  const jetzt = localStorage.getItem('lml.p.' + P.name);
+  if (jetzt === standText) return;
+  if (jetzt == null && !projektListe().length) return;
+  await projektOeffnen(jetzt == null ? projektListe()[0] : P.name); toast('Stand aus einem anderen Laser-Tab übernommen');
 }
 async function bildSpeichern(name, url) {
   try { await IDB.set(name, url); return; } catch (e) {}
@@ -604,11 +644,15 @@ async function projektOeffnen(name) {
   let p = null; try { p = JSON.parse(localStorage.getItem('lml.p.' + name)); } catch (e) {}
   P = Object.assign(neuesProjekt(name), p || {}); P.name = name;
   P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);
-  zeichenStart = null; zuordnenId = null; letzteNr = null;
+  if (!Array.isArray(P.fotos)) P.fotos = [];
+  flaecheZurueck(); letzteNr = null;
   const url = await bildHolen(name);
   if (url) await planSetzen(url, false); else { planBild = null; planDataURL = ''; }
+  const a = P.strecken.find(s => s.nr === P.aktiv);
+  if (a && ort(a)) await flaecheZeigen(ort(a));
   speichernJetzt(); projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen();
 }
+function flaecheZurueck() { flaeche = null; fotoBild = null; aktivMerker = {}; fotoOrtId = null; griff = null; modusSetzen('auswahl'); }
 function projektWahlFuellen() {
   const w = $('projektWahl'); w.innerHTML = '';
   for (const n of projektListe()) { const o = new Option(n, n, false, n === P.name); w.add(o); }
@@ -629,12 +673,14 @@ async function projektNeu() {
   const name = (prompt('Name des neuen Projekts:', vorschlag) || '').trim();
   if (!name) return;
   if (projektListe().includes(name)) { alert('Name existiert schon.'); return; }
-  speichernJetzt(); P = neuesProjekt(name); planBild = null; planDataURL = ''; letzteNr = null;
+  speichernJetzt(); P = neuesProjekt(name); planBild = null; planDataURL = ''; letzteNr = null; flaecheZurueck();
   speichernJetzt(); projektWahlFuellen(); einpassen(); aktualisieren(); logZeigen();
 }
 async function projektLoeschen() {
-  if (!confirm(`Projekt „${P.name}“ mit allen Werten löschen? (Vorher exportieren!)`)) return;
+  if (!confirm(`Projekt „${P.name}“ mit allen Werten${P.fotos.length ? ' und ' + P.fotos.length + ' Fotos' : ''} löschen? (Vorher exportieren!)`)) return;
   const n = P.name;
+  clearTimeout(speicherTimer); geaendert = false;
+  for (const f of P.fotos) { try { await IDB.del('foto:' + f.id); } catch (e) {} }
   localStorage.removeItem('lml.p.' + n); localStorage.removeItem('lml.bild.' + n); try { await IDB.del(n); } catch (e) {}
   const rest = projektListe().filter(x => x !== n);
   localStorage.setItem('lml.projekte', JSON.stringify(rest));
@@ -665,9 +711,18 @@ function dateiGewaehlt(ev) {
 async function jsonLaden(text) {
   let o; try { o = JSON.parse(text); } catch (e) { alert('JSON fehlerhaft: ' + e.message); return; }
   if (!o || !Array.isArray(o.strecken)) { alert('Keine „strecken“ in der Datei gefunden.'); return; }
-  if ((P.strecken.length || P.ohne.length) && !confirm('Vorhandene Strecken und Werte in diesem Projekt ersetzen?')) return;
+  if ((P.strecken.length || P.ohne.length || P.fotos.length) && !confirm('Vorhandene Strecken, Werte und Fotos in diesem Projekt ersetzen?')) return;
+  for (const f of P.fotos) { try { await IDB.del('foto:' + f.id); } catch (e) {} }
+  flaecheZurueck(); P.fotos = [];
+  const neueId = {};                   // Fotos bekommen beim Laden neue IDs, damit zwei Projekte nie dasselbe Bild teilen
+  for (const f of Array.isArray(o.fotos) ? o.fotos : []) {
+    if (!f || typeof f.bild !== 'string' || !f.bild.startsWith('data:image/')) continue;
+    const id = fotoId(); try { await IDB.set('foto:' + id, f.bild); } catch (e) { toast('Foto konnte nicht gespeichert werden'); continue; }
+    neueId[f.id] = id; const { bild, ...rest } = f; P.fotos.push({ ...rest, id, nr: Number(f.nr) || P.fotos.length + 1 });
+  }
   P.strecken = o.strecken.map((s, i) => ({ nr: Number(s.nr) || i + 1, name: s.name || '',
-    x1: +s.x1, y1: +s.y1, x2: +s.x2, y2: +s.y2, soll: (s.soll == null || s.soll === '') ? null : +s.soll, mess: s.mess || null, gesichert: !!(s.gesichert && s.mess) }));
+    x1: +s.x1, y1: +s.y1, x2: +s.x2, y2: +s.y2, soll: (s.soll == null || s.soll === '') ? null : +s.soll, mess: s.mess || null, gesichert: !!(s.gesichert && s.mess),
+    notiz: s.notiz || '', foto: s.foto ? neueId[s.foto] || 'fehlt' : null }));
   P.ohne = Array.isArray(o.ohne) ? o.ohne : [];
   P.strecken.forEach(s => messMigrieren(s.mess)); P.ohne.forEach(messMigrieren);   // Exporte aus Version 1.1
   if (Array.isArray(o.log)) P.log = o.log;
@@ -688,11 +743,21 @@ function groesse() {
   cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0); zeichnen();
 }
-function einpassen() { const w = cv.getBoundingClientRect().width || 360; view.s = w / P.planW; view.ox = 0; view.oy = 0; zeichnen(); }
+const passMass = () => { const r = cv.getBoundingClientRect(), b = (r.width || 360) / flW(); return flaeche ? Math.min(b, (r.height || 400) / flH()) : b; };   // Plan: volle Breite, Foto: ganz sichtbar
+function einpassen() {
+  const r = cv.getBoundingClientRect(); view.s = passMass();
+  view.ox = flaeche ? ((r.width || 360) - flW() * view.s) / 2 : 0; view.oy = flaeche ? ((r.height || 400) - flH() * view.s) / 2 : 0; zeichnen();
+}
+// Plan oder Foto nie ganz aus dem Bild schieben: ein Streifen von 90 Pixeln bleibt sichtbar
+function imBild() {
+  const r = cv.getBoundingClientRect(), R = 90, k = (v, gr, sicht) => Math.min(Math.max(v, R - gr), Math.max(sicht - R, R - gr));
+  if (!r.width || !r.height) return;
+  view.ox = k(view.ox, flW() * view.s, r.width); view.oy = k(view.oy, flH() * view.s, r.height);
+}
 function zoomUm(f, cx, cy) {
   const r = cv.getBoundingClientRect(); cx = cx ?? r.width / 2; cy = cy ?? r.height / 2;
-  const ns = Math.min(Math.max(view.s * f, 0.02), 40);
-  view.ox = cx - (cx - view.ox) * ns / view.s; view.oy = cy - (cy - view.oy) * ns / view.s; view.s = ns; zeichnen();
+  const ns = Math.min(Math.max(view.s * f, passMass() * 0.5), 40);
+  view.ox = cx - (cx - view.ox) * ns / view.s; view.oy = cy - (cy - view.oy) * ns / view.s; view.s = ns; imBild(); zeichnen();
 }
 function rundRechteck(c, x, y, w, h, r) {
   c.beginPath(); c.moveTo(x + r, y); c.arcTo(x + w, y, x + w, y + h, r); c.arcTo(x + w, y + h, x, y + h, r);
@@ -710,9 +775,10 @@ function beschriftung(c, x, y, zeilen, u) {   // zeilen: [{t, gr, fett, farbe}]
 // Zeichnet Plan + Strecken. T = Abbildung Bild → Ziel, u = Grundeinheit für Strichstärken/Schrift
 function szene(c, T, u, exportModus) {
   const X = x => x * T.s + T.ox, Y = y => y * T.s + T.oy;
-  if (planBild) c.drawImage(planBild, T.ox, T.oy, P.planW * T.s, P.planH * T.s);
-  else { c.fillStyle = '#fff'; c.fillRect(T.ox, T.oy, P.planW * T.s, P.planH * T.s); }
-  const reihenfolge = [...P.strecken].sort((a, b) => (a.nr === P.aktiv) - (b.nr === P.aktiv));  // aktive zuletzt (oben)
+  const bild = flaeche ? fotoBild : planBild;
+  if (bild) c.drawImage(bild, T.ox, T.oy, flW() * T.s, flH() * T.s);
+  else { c.fillStyle = '#fff'; c.fillRect(T.ox, T.oy, flW() * T.s, flH() * T.s); }
+  const reihenfolge = P.strecken.filter(s => ort(s) === flaeche).sort((a, b) => (a.nr === P.aktiv) - (b.nr === P.aktiv));  // aktive zuletzt (oben)
   for (const s of reihenfolge) {
     const akt = !exportModus && s.nr === P.aktiv, x1 = X(s.x1), y1 = Y(s.y1), x2 = X(s.x2), y2 = Y(s.y2);
     const farbe = akt ? '#ff6a00' : (s.mess ? '#0a7d2c' : '#0b6bcb');
@@ -720,6 +786,12 @@ function szene(c, T, u, exportModus) {
     c.beginPath(); c.moveTo(x1, y1); c.lineTo(x2, y2);
     c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = (akt ? 11 : 7) * u; c.stroke();
     c.strokeStyle = farbe; c.lineWidth = (akt ? 6 : 3) * u; c.stroke();
+    if (akt && modus === 'anpassen') {   // offene Ringe: die Stelle darunter bleibt sichtbar
+      for (const [px, py] of [[x1, y1], [x2, y2]]) {
+        c.beginPath(); c.arc(px, py, 18 * u, 0, 7); c.strokeStyle = '#fff'; c.lineWidth = 7 * u; c.stroke(); c.strokeStyle = farbe; c.lineWidth = 4 * u; c.stroke();
+      }
+      beschriftung(c, (x1 + x2) / 2, (y1 + y2) / 2, [{ t: 'Nr. ' + s.nr, gr: 13, fett: true }], u); continue;
+    }
     for (const [px, py] of [[x1, y1], [x2, y2]]) { c.beginPath(); c.arc(px, py, 4 * u, 0, 7); c.fillStyle = farbe; c.fill(); }
     // Nummer am Anfangspunkt
     c.beginPath(); c.arc(x1, y1, 13 * u, 0, 7); c.fillStyle = farbe; c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 2 * u; c.stroke();
@@ -731,7 +803,13 @@ function szene(c, T, u, exportModus) {
       if (s.mess.zweistrahl) zeilen.push({ t: teilText(s.mess), gr: 11 });
       const a = abwCm(s); if (a != null) zeilen.push({ t: 'Abw. ' + fmtAbw(a), gr: 11, fett: true, farbe: Math.abs(a) > 5 ? '#d00' : '#0a7d2c' });
     } else if (s.name) zeilen.push({ t: s.name, gr: 11 });
+    if (s.notiz) zeilen.push({ t: '📝', gr: 11 });
     if (zeilen.length) beschriftung(c, (x1 + x2) / 2, (y1 + y2) / 2, zeilen, u);
+  }
+  if (!flaeche) for (const f of P.fotos) {   // Foto-Zeichen auf dem Plan
+    if (f.x == null) continue;
+    c.beginPath(); c.arc(X(f.x), Y(f.y), 15 * u, 0, 7); c.fillStyle = '#7a3cc2'; c.fill(); c.strokeStyle = '#fff'; c.lineWidth = 2.5 * u; c.stroke();
+    c.fillStyle = '#fff'; c.font = `bold ${13 * u}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('F' + f.nr, X(f.x), Y(f.y) + u);
   }
   if (zeichenStart && !exportModus) { c.beginPath(); c.arc(X(zeichenStart.x), Y(zeichenStart.y), 8 * u, 0, 7); c.fillStyle = '#ff6a00'; c.fill(); }
 }
@@ -740,6 +818,18 @@ function zeichnen() {
   const r = cv.getBoundingClientRect();
   ctx.fillStyle = '#cfd6dd'; ctx.fillRect(0, 0, r.width, r.height);
   szene(ctx, view, 1, false);
+  if (griff) lupe(r.width);
+}
+// Lupe beim Ziehen eines Endpunkts: der Finger verdeckt sonst die Stelle
+function lupe(breite) {
+  const s = griff.s, px = griff.ende === 1 ? s.x1 : s.x2, py = griff.ende === 1 ? s.y1 : s.y2, R = 66, v = Math.max(view.s * 2.5, passMass() * 2.5);
+  const sx = px * view.s + view.ox, sy = py * view.s + view.oy, cx = sx < breite / 2 && sy < 190 ? breite - R - 8 : R + 8, cy = R + 8;
+  const X = x => cx + (x - px) * v, Y = y => cy + (y - py) * v;
+  ctx.save(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip(); ctx.fillStyle = '#cfd6dd'; ctx.fillRect(cx - R, cy - R, 2 * R, 2 * R);
+  const bild = flaeche ? fotoBild : planBild; if (bild) ctx.drawImage(bild, X(0), Y(0), flW() * v, flH() * v);
+  ctx.beginPath(); ctx.moveTo(X(s.x1), Y(s.y1)); ctx.lineTo(X(s.x2), Y(s.y2)); ctx.strokeStyle = '#ff6a00'; ctx.lineWidth = 2; ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(cx - 14, cy); ctx.lineTo(cx + 14, cy); ctx.moveTo(cx, cy - 14); ctx.lineTo(cx, cy + 14); ctx.strokeStyle = '#d00'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.restore(); ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.strokeStyle = '#333'; ctx.lineWidth = 3; ctx.stroke();
 }
 
 // ---------- Berührung: Tap, Verschieben (1 Finger), Pinch-Zoom (2 Finger) ----------
@@ -747,7 +837,9 @@ const zeiger = new Map(); let tapK = null, pinch = null;
 const pos = e => { const r = cv.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
 cv.addEventListener('pointerdown', e => {
   audioFreigeben(); cv.setPointerCapture(e.pointerId); zeiger.set(e.pointerId, pos(e));
-  if (zeiger.size === 1) { const p = pos(e); tapK = { x: p.x, y: p.y, t: Date.now(), ox: view.ox, oy: view.oy, pan: false }; pinch = null; }
+  griff = null;
+  if (zeiger.size === 1 && modus === 'anpassen' && griffSuchen(pos(e))) { tapK = null; pinch = null; zeichnen(); }
+  else if (zeiger.size === 1) { const p = pos(e); tapK = { x: p.x, y: p.y, t: Date.now(), ox: view.ox, oy: view.oy, pan: false }; pinch = null; }
   else if (zeiger.size === 2) {
     tapK = null; const [a, b] = [...zeiger.values()];
     pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, cx: (a.x + b.x) / 2, cy: (a.y + b.y) / 2, s: view.s, ox: view.ox, oy: view.oy };
@@ -757,12 +849,13 @@ cv.addEventListener('pointermove', e => {
   if (!zeiger.has(e.pointerId)) return; zeiger.set(e.pointerId, pos(e));
   if (pinch && zeiger.size >= 2) {
     const [a, b] = [...zeiger.values()], d = Math.hypot(a.x - b.x, a.y - b.y), cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
-    const ns = Math.min(Math.max(pinch.s * d / pinch.d, 0.02), 40);
-    view.ox = cx - (pinch.cx - pinch.ox) * ns / pinch.s; view.oy = cy - (pinch.cy - pinch.oy) * ns / pinch.s; view.s = ns; zeichnen();
-  } else if (tapK) {
+    const ns = Math.min(Math.max(pinch.s * d / pinch.d, passMass() * 0.5), 40);
+    view.ox = cx - (pinch.cx - pinch.ox) * ns / pinch.s; view.oy = cy - (pinch.cy - pinch.oy) * ns / pinch.s; view.s = ns; imBild(); zeichnen();
+  } else if (griff) ziehen(pos(e));
+  else if (tapK) {
     const p = pos(e), dx = p.x - tapK.x, dy = p.y - tapK.y;
     if (!tapK.pan && Math.hypot(dx, dy) > 10) tapK.pan = true;
-    if (tapK.pan) { view.ox = tapK.ox + dx; view.oy = tapK.oy + dy; zeichnen(); }
+    if (tapK.pan) { view.ox = tapK.ox + dx; view.oy = tapK.oy + dy; imBild(); zeichnen(); }
   }
 });
 function zeigerEnde(e) {
@@ -771,14 +864,47 @@ function zeigerEnde(e) {
   zeiger.delete(e.pointerId);
   if (zeiger.size < 2) pinch = null;
   if (zeiger.size === 0) tapK = null;
+  if (griff) { griff = null; aktualisieren(); }
 }
 cv.addEventListener('pointerup', zeigerEnde); cv.addEventListener('pointercancel', zeigerEnde);
 cv.addEventListener('wheel', e => { e.preventDefault(); const p = pos(e); zoomUm(e.deltaY < 0 ? 1.15 : 1 / 1.15, p.x, p.y); }, { passive: false });
+
+// Endpunkt der aktiven Strecke unter dem Finger (bis 36 Pixel daneben); der Abstand zum Finger bleibt beim Ziehen erhalten
+function griffSuchen(p) {
+  const s = P.strecken.find(x => x.nr === P.aktiv); if (!s || ort(s) !== flaeche) return false;
+  const a = [s.x1 * view.s + view.ox - p.x, s.y1 * view.s + view.oy - p.y], b = [s.x2 * view.s + view.ox - p.x, s.y2 * view.s + view.oy - p.y];
+  const da = Math.hypot(...a), db = Math.hypot(...b); if (Math.min(da, db) > 36) return false;
+  griff = { s, ende: da <= db ? 1 : 2, dx: (da <= db ? a : b)[0], dy: (da <= db ? a : b)[1] }; return true;
+}
+const runde = v => Math.round(v * 10) / 10;
+function ziehen(p) {
+  const s = griff.s, a = griff.ende === 1, fx = a ? s.x2 : s.x1, fy = a ? s.y2 : s.y1;   // fx/fy: der feste Endpunkt
+  let x = (p.x + griff.dx - view.ox) / view.s, y = (p.y + griff.dy - view.oy) / view.s;
+  x = Math.min(Math.max(x, 0), flW()); y = Math.min(Math.max(y, 0), flH());
+  if (!flaeche) { const qx = Math.abs(x - fx), qy = Math.abs(y - fy);      // auf dem Plan: fast gerade rastet ein
+    if (qy < qx && qy * view.s < 7) y = fy; else if (qx < qy && qx * view.s < 7) x = fx; }
+  if (a) { s.x1 = runde(x); s.y1 = runde(y); } else { s.x2 = runde(x); s.y2 = runde(y); }
+  geaendert = true; zeichnen();
+}
+function geradeStellen(s) {
+  if (Math.abs(s.x2 - s.x1) >= Math.abs(s.y2 - s.y1)) s.y1 = s.y2 = runde((s.y1 + s.y2) / 2); else s.x1 = s.x2 = runde((s.x1 + s.x2) / 2);
+  aktualisieren();
+}
+function anpassen(s) {
+  P.aktiv = s.nr; anpassVorher = { x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2 }; modusSetzen('anpassen'); aktualisieren();
+}
+function streckeLoeschen(s) {
+  if (s.gesichert) { toast(`Strecke ${s.nr} ist gesichert – erst entsichern`); return; }
+  if (!confirm(`Strecke ${s.nr}${s.mess ? ' mit dem Wert ' + fmtWert(s.mess) + ' m' : ''} löschen?`)) return;
+  P.strecken = P.strecken.filter(x => x !== s); if (P.aktiv === s.nr) P.aktiv = null; if (letzteNr === s.nr) letzteNr = null;
+  modusSetzen('auswahl'); toast(`Strecke ${s.nr} gelöscht`); aktualisieren();
+}
 
 // Treffer: nächste Strecke (Linie oder Nummer) innerhalb von 28 CSS-Pixeln
 function treffer(x, y) {
   let best = null, bd = 28;
   for (const s of P.strecken) {
+    if (ort(s) !== flaeche) continue;
     const x1 = s.x1 * view.s + view.ox, y1 = s.y1 * view.s + view.oy, x2 = s.x2 * view.s + view.ox, y2 = s.y2 * view.s + view.oy;
     const L = (x2 - x1) ** 2 + (y2 - y1) ** 2;
     const t = L ? Math.max(0, Math.min(1, ((x - x1) * (x2 - x1) + (y - y1) * (y2 - y1)) / L)) : 0;
@@ -790,13 +916,21 @@ function treffer(x, y) {
 function tippen(x, y) {
   const ix = (x - view.ox) / view.s, iy = (y - view.oy) / view.s;
   if (modus === 'zeichnen') {
-    if (!zeichenStart) zeichenStart = { x: ix, y: iy };
-    else {
-      const nr = Math.max(0, ...P.strecken.map(s => s.nr)) + 1, r1 = v => Math.round(v * 10) / 10;
-      P.strecken.push({ nr, name: '', x1: r1(zeichenStart.x), y1: r1(zeichenStart.y), x2: r1(ix), y2: r1(iy), soll: null, mess: null });
-      P.aktiv = nr; zeichenStart = null; aktualisieren();
-    }
-    hinweisZeigen(); zeichnen(); return;
+    if (!zeichenStart) { zeichenStart = { x: ix, y: iy }; hinweisZeigen(); zeichnen(); return; }
+    const nr = Math.max(0, ...P.strecken.map(s => s.nr)) + 1, a = zeichenStart; let ex = ix, ey = iy;
+    if (Math.hypot(ex - a.x, ey - a.y) * view.s < 12) { toast('Endpunkt liegt zu nah am Anfang'); return; }
+    if (!flaeche) { const qx = Math.abs(ex - a.x), qy = Math.abs(ey - a.y); if (qy < qx * 0.07) ey = a.y; else if (qx < qy * 0.07) ex = a.x; }   // auf dem Plan: bis 4° schief → gerade
+    const s = { nr, name: '', x1: runde(a.x), y1: runde(a.y), x2: runde(ex), y2: runde(ey), soll: null, mess: null, notiz: '', foto: flaeche };
+    P.strecken.push(s); anpassen(s); return;
+  }
+  if (modus === 'fotoOrt') {
+    const f = fotoVon(fotoOrtId); if (f) { f.x = runde(Math.min(Math.max(ix, 0), P.planW)); f.y = runde(Math.min(Math.max(iy, 0), P.planH)); }
+    fotoOrtFertig(); return;
+  }
+  if (modus === 'anpassen') { modusSetzen('auswahl'); aktualisieren(); return; }   // neben die Punkte getippt: fertig, Strecke bleibt aktiv
+  if (!flaeche && zuordnenId == null) {
+    const f = P.fotos.find(f => f.x != null && Math.hypot(x - (f.x * view.s + view.ox), y - (f.y * view.s + view.oy)) < 22);
+    if (f) { flaecheZeigen(f.id); return; }
   }
   const s = treffer(x, y);
   if (zuordnenId != null) { if (s) zuordnen(zuordnenId, s); return; }
@@ -813,8 +947,69 @@ function zuordnen(id, s) {
   s.mess = m; zuordnenId = null; letzteNr = s.nr;   // aktiv bleibt, wo es ist: ist es diese Strecke, bietet die Hinweiszeile „passt, weiter“ an
   toast(`${fmtWert(m)} m → Strecke ${s.nr}`); aktualisieren();
 }
+// ---------- Flächen (Plan und Fotos) ----------
+const fotoId = () => 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const bildLaden = url => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('Bild')); i.src = url; });
+async function flaecheZeigen(id) {
+  id = id || null; if (id === flaeche) return true;
+  let bild = null; const proj = P;
+  if (id) {
+    try { bild = await bildLaden(await IDB.get('foto:' + id)); } catch (e) { toast('Foto ist auf diesem Gerät nicht gespeichert'); return false; }
+    if (P !== proj || !fotoVon(id)) return false;
+  }
+  aktivMerker[flaeche || 'plan'] = P.aktiv; flaeche = id; fotoBild = bild;
+  const passend = nr => P.strecken.some(s => s.nr === nr && ort(s) === flaeche);
+  if (!passend(P.aktiv)) {             // aktive Strecke liegt nicht auf dieser Fläche: die zuletzt aktive, sonst die erste leere hier
+    const m = aktivMerker[flaeche || 'plan'], leer = P.strecken.filter(s => ort(s) === flaeche && !s.mess).sort((a, b) => a.nr - b.nr)[0];
+    P.aktiv = passend(m) ? m : leer ? leer.nr : null;
+  }
+  modusSetzen('auswahl'); einpassen(); aktualisieren(); return true;
+}
+async function aktivieren(nr) {        // Strecke aktiv setzen und ihre Fläche zeigen
+  const s = P.strecken.find(x => x.nr === nr);
+  if (s && ort(s) !== flaeche && !await flaecheZeigen(ort(s))) return;
+  P.aktiv = nr; aktualisieren();
+}
+async function fotoGewaehlt(ev) {
+  const datei = ev.target.files[0]; ev.target.value = ''; if (!datei) return;
+  const proj = P; toast('Foto wird gespeichert …');
+  let bild, url, thumb, w, h;
+  try {
+    const roh = URL.createObjectURL(datei); bild = await bildLaden(roh);
+    const malen = (max, guete) => { const f = Math.min(1, max / Math.max(bild.naturalWidth, bild.naturalHeight)), c = document.createElement('canvas');
+      c.width = Math.round(bild.naturalWidth * f); c.height = Math.round(bild.naturalHeight * f); c.getContext('2d').drawImage(bild, 0, 0, c.width, c.height); return [c.toDataURL('image/jpeg', guete), c.width, c.height]; };
+    [url, w, h] = malen(2400, 0.85); [thumb] = malen(200, 0.6); URL.revokeObjectURL(roh);
+  } catch (e) { alert('Das Foto konnte nicht gelesen werden.'); return; }
+  const id = fotoId();
+  try { await IDB.set('foto:' + id, url); } catch (e) { alert('Das Foto konnte nicht gespeichert werden. Ist der Speicher voll?'); return; }
+  if (P !== proj) { await IDB.del('foto:' + id); return; }
+  P.fotos.push({ id, nr: Math.max(0, ...P.fotos.map(f => f.nr)) + 1, x: null, y: null, w, h, notiz: '', zeit: new Date().toISOString(), thumb });
+  speichernJetzt(); if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  await ortWaehlen(id);
+}
+async function ortWaehlen(id) { await flaecheZeigen(null); fotoOrtId = id; modusSetzen('fotoOrt'); listenZeigen(); cv.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+async function fotoOrtFertig() {       // nach dem Antippen (oder „ohne Ort“): Foto zeigen; ein neues Foto gleich zum Zeichnen
+  const id = fotoOrtId, f = fotoVon(id); fotoOrtId = null; modusSetzen('auswahl'); aktualisieren();
+  if (f && await flaecheZeigen(id) && !P.strecken.some(s => s.foto === id)) modusSetzen('zeichnen');
+}
+async function fotoLoeschen(f) {
+  const st = P.strecken.filter(s => s.foto === f.id), werte = st.filter(s => s.mess).length;
+  if (st.some(s => s.gesichert)) { toast('In diesem Foto sind Strecken gesichert – erst entsichern'); return; }
+  if (!confirm(`Foto ${f.nr}${st.length ? ` mit ${st.length} Strecke(n) und ${werte} Messwert(en)` : ''} löschen?`)) return;
+  if (flaeche === f.id) await flaecheZeigen(null);
+  P.strecken = P.strecken.filter(s => s.foto !== f.id); P.fotos = P.fotos.filter(x => x !== f);
+  if (!P.strecken.some(s => s.nr === P.aktiv)) P.aktiv = null;
+  if (fotoOrtId === f.id) { fotoOrtId = null; modusSetzen('auswahl'); }
+  aktualisieren(); speichernJetzt(); try { await IDB.del('foto:' + f.id); } catch (e) {}
+}
+// ---------- Notizen ----------
+let notizZiel = null;
+function notizOeffnen(titel, ziel) { notizZiel = ziel; $('notizTitel').textContent = 'Notiz zu ' + titel; $('notizText').value = ziel.notiz || ''; $('notizBox').hidden = false; $('notizText').focus(); }
+function notizFertig() { if (notizZiel) notizZiel.notiz = $('notizText').value.trim(); notizZiel = null; $('notizText').blur(); $('notizBox').hidden = true; aktualisieren(); }
+
 function modusSetzen(m) {
-  modus = m; zeichenStart = null; zuordnenId = null;
+  modus = m; zeichenStart = null; zuordnenId = null; griff = null;
+  if (m !== 'fotoOrt') fotoOrtId = null;
   $('btnAuswahl').classList.toggle('an', m === 'auswahl'); $('btnZeichnen').classList.toggle('an', m === 'zeichnen');
   hinweisZeigen(); zeichnen();
 }
@@ -828,6 +1023,16 @@ function hinweisZeigen() {
     const m = P.ohne.find(x => x.id === zuordnenId);
     h.appendChild(el('span', null, `Jetzt Strecke im Plan antippen für ${m ? fmtWert(m) + ' m' : 'den Wert'}`));
     h.appendChild(knopf('Abbrechen', () => { zuordnenId = null; hinweisZeigen(); }));
+  } else if (modus === 'fotoOrt') {
+    const f = fotoVon(fotoOrtId);
+    h.appendChild(el('span', null, `Wo ist Foto ${f ? f.nr : ''}? Stelle auf dem Plan antippen, zum Beispiel das Fenster.`));
+    h.appendChild(knopf(f && f.x != null ? 'Ort so lassen' : 'ohne Ort', fotoOrtFertig));
+  } else if (modus === 'anpassen' && P.strecken.some(x => x.nr === P.aktiv)) {
+    const s = P.strecken.find(x => x.nr === P.aktiv), r = el('div', 'reihe');
+    h.appendChild(el('span', null, `Strecke ${s.nr}: Ring am Ende ziehen, um den Punkt zu verschieben.`));
+    r.appendChild(knopf('gerade', () => geradeStellen(s))); r.appendChild(knopf('zurück', () => { Object.assign(s, anpassVorher); aktualisieren(); }));
+    r.appendChild(knopf('löschen', () => streckeLoeschen(s))); r.appendChild(knopf('✓ fertig', () => { modusSetzen('auswahl'); aktualisieren(); }, 'blau'));
+    h.appendChild(r);
   } else if (modus === 'zeichnen') h.textContent = zeichenStart ? 'Endpunkt der Strecke antippen' : 'Anfangspunkt der neuen Strecke antippen';
   else if (P.aktiv != null) {
     const s = P.strecken.find(x => x.nr === P.aktiv);
@@ -836,21 +1041,23 @@ function hinweisZeigen() {
       h.appendChild(knopf('✓ passt, weiter', () => passt(s), 'blau gross'));
     } else h.appendChild(el('span', null, s && s.gesichert ? `Aktiv: Strecke ${P.aktiv} ist gesichert → nächster Messwert landet in „ohne Zuordnung“`
       : `Aktiv: Strecke ${P.aktiv}${s && s.name ? ' – ' + s.name : ''} → nächster Messwert landet dort`));
+    if (s) { const r = el('div', 'reihe'); r.appendChild(knopf('✎ anpassen', () => anpassen(s))); r.appendChild(knopf('📝 Notiz', () => notizOeffnen('Strecke ' + s.nr, s))); r.appendChild(knopf('🗑 löschen', () => streckeLoeschen(s))); h.appendChild(r); }
   } else h.appendChild(el('span', null, 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“'));
   // letzte Messung sichern: gesicherte Werte kann ein neuer Messwert nicht mehr ersetzen
-  const l = zuordnenId == null && modus !== 'zeichnen' ? P.strecken.find(x => x.nr === letzteNr) : null;
+  const l = zuordnenId == null && modus === 'auswahl' ? P.strecken.find(x => x.nr === letzteNr) : null;
   if (l && l.mess && !l.gesichert && l.nr !== P.aktiv) h.appendChild(knopf(`🔒 Strecke ${l.nr} (${fmtWert(l.mess)} m) sichern`, () => sichern(l, true), 'blau'));
 }
 function passt(s) {
   if (!s.mess) return;
   s.gesichert = true;
-  const n = naechsteOhneWert(s.nr); P.aktiv = n;
-  toast(n == null ? `Strecke ${s.nr} gesichert – alle Strecken haben einen Wert` : `Strecke ${s.nr} gesichert → weiter mit Strecke ${n}`); aktualisieren();
+  const n = naechsteOhneWert(s.nr), z = P.strecken.find(x => x.nr === n);
+  toast(n == null ? `Strecke ${s.nr} gesichert – alle Strecken haben einen Wert` : `Strecke ${s.nr} gesichert → weiter mit Strecke ${n}${ort(z) !== ort(s) ? ' (' + ortText(z) + ')' : ''}`);
+  if (z) aktivieren(n); else { P.aktiv = null; aktualisieren(); }
 }
 function sichern(s, an) {
   if (an && !s.mess) return;
   s.gesichert = !!an;
-  if (an && P.aktiv === s.nr) P.aktiv = naechsteOhneWert(s.nr);   // aktive Strecke über die Karte gesichert: wie „passt, weiter“
+  if (an && P.aktiv === s.nr) { passt(s); return; }   // aktive Strecke über die Karte gesichert: wie „passt, weiter“
   toast(an ? `Strecke ${s.nr} gesichert` : `Strecke ${s.nr} entsichert`); aktualisieren();
 }
 function messText(m) {
@@ -871,25 +1078,42 @@ function listenZeigen() {
   for (const s of [...P.strecken].sort((a, b) => a.nr - b.nr)) {
     const k = el('div', 'karte' + (s.nr === P.aktiv ? ' aktiv' : ''));
     const kz = el('div', 'kz'); const nr = el('span', 'nr', String(s.nr));
-    nr.onclick = () => { P.aktiv = s.nr; aktualisieren(); };
+    nr.onclick = () => aktivieren(s.nr);
     const name = document.createElement('input'); name.type = 'text'; name.value = s.name; name.placeholder = 'Name (optional)'; name.style.flex = '1';
     name.oninput = () => { s.name = name.value; speichern(); zeichnen(); };
     kz.appendChild(nr); kz.appendChild(name); k.appendChild(kz);
+    if (ort(s)) k.appendChild(el('div', 'klein', 'in ' + ortText(s)));
     if (s.mess) {
       const w = el('div', 'wert', (s.gesichert ? '🔒 ' : '') + fmtWert(s.mess) + ' m');
       const a = abwCm(s);
       if (a != null) { const sp = el('span', Math.abs(a) > 5 ? 'rotText' : 'klein', `  Soll ${fmtM(s.soll)} m → ${fmtAbw(a)}`); sp.style.fontSize = '16px'; w.appendChild(sp); }
       k.appendChild(w); k.appendChild(el('div', 'klein', messText(s.mess)));
     } else k.appendChild(el('div', 'klein', 'noch kein Wert' + (s.soll != null ? ` · Soll ${fmtM(s.soll)} m` : '')));
+    if (s.notiz) k.appendChild(el('div', 'notiz', s.notiz));
     const kn = el('div', 'knoepfe');
     const gesperrt = () => { if (s.gesichert) toast(`Strecke ${s.nr} ist gesichert – erst entsichern`); return !!s.gesichert; };
     if (s.mess) kn.appendChild(knopf(s.gesichert ? '🔓 entsichern' : '🔒 sichern', () => sichern(s, !s.gesichert), s.gesichert ? '' : 'blau'));
-    kn.appendChild(knopf('nochmal messen', () => { if (gesperrt()) return; P.aktiv = s.nr; modusSetzen('auswahl'); aktualisieren(); toast(`Strecke ${s.nr} aktiv`); }, s.mess ? '' : 'blau'));
+    kn.appendChild(knopf('nochmal messen', () => { if (gesperrt()) return; modusSetzen('auswahl'); aktivieren(s.nr); toast(`Strecke ${s.nr} aktiv`); }, s.mess ? '' : 'blau'));
     kn.appendChild(knopf('Wert löschen', () => { if (gesperrt()) return; if (s.mess && confirm(`Wert von Strecke ${s.nr} löschen?`)) { s.mess = null; aktualisieren(); } }));
-    kn.appendChild(knopf('Strecke löschen', () => { if (gesperrt()) return; if (confirm(`Strecke ${s.nr} löschen?`)) { P.strecken = P.strecken.filter(x => x !== s); if (P.aktiv === s.nr) P.aktiv = null; aktualisieren(); } }));
+    kn.appendChild(knopf('📝 Notiz', () => notizOeffnen('Strecke ' + s.nr, s)));
+    kn.appendChild(knopf('Strecke löschen', () => streckeLoeschen(s)));
     k.appendChild(kn); sl.appendChild(k);
   }
+  const fl = $('fotoListe'); fl.innerHTML = ''; $('fotoBox').hidden = !P.fotos.length;
+  for (const f of P.fotos) {
+    const k = el('div', 'karte fotoKarte' + (f.id === flaeche ? ' aktiv' : '')), bild = document.createElement('img'), d = el('div');
+    bild.src = f.thumb || ''; bild.alt = 'Foto ' + f.nr; bild.onclick = () => fotoZeigen(f);
+    const n = P.strecken.filter(s => s.foto === f.id).map(s => s.nr);
+    d.appendChild(el('b', null, `Foto ${f.nr}`)); d.appendChild(el('div', 'klein', `${fmtZeit(f.zeit)}${n.length ? ' · Strecke ' + n.join(', ') : ''}${f.x == null ? ' · ohne Ort auf dem Plan' : ''}`));
+    if (f.notiz) d.appendChild(el('div', 'notiz', f.notiz));
+    const kn = el('div', 'knoepfe');
+    kn.appendChild(knopf('öffnen', () => fotoZeigen(f), 'blau')); kn.appendChild(knopf('📝 Notiz', () => notizOeffnen('Foto ' + f.nr, f)));
+    kn.appendChild(knopf('Ort', () => ortWaehlen(f.id))); kn.appendChild(knopf('löschen', () => fotoLoeschen(f)));
+    d.appendChild(kn); k.appendChild(bild); k.appendChild(d); fl.appendChild(k);
+  }
+  const f = flaeche && fotoVon(flaeche); $('fotoZeile').hidden = !f; $('fotoTitel').textContent = f ? 'Foto ' + f.nr : '';
 }
+async function fotoZeigen(f) { if (await flaecheZeigen(f.id)) cv.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 function aktualisieren() { listenZeigen(); hinweisZeigen(); zeichnen(); speichern(); }
 
 // ---------- Export ----------
@@ -903,37 +1127,42 @@ function csvErzeugen() {
   const z = v => v == null ? '' : String(v).replace('.', ',');
   const q = t => /[;"\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
   const t = (v, dez) => fmtM(v, dez == null ? 3 : dez).replace(/\./g, '');   // Meter mit Komma, ohne Tausenderpunkt
-  const zeile = (nr, name, m) => [nr, q(name), fmtWert(m).replace(/\./g, ''), m.zweistrahl && m.vorn_m != null ? t(m.vorn_m, m.dez) : '', m.zweistrahl && m.hinten_m != null ? t(m.hinten_m, m.dez) : '', m.dez == null ? 3 : m.dez, z(m.wx), z(m.wy), fmtZeit(m.zeit)].join(';');
-  const zeilen = ['Nr;Name;Wert_m;vorn_m;hinten_m;Stellen;WinkelX;WinkelY;Zeit'];
-  for (const s of [...P.strecken].sort((a, b) => a.nr - b.nr)) zeilen.push(s.mess ? zeile(s.nr, s.name, s.mess) : [s.nr, q(s.name), '', '', '', '', '', '', ''].join(';'));
-  for (const m of P.ohne) zeilen.push(zeile('', '(ohne Zuordnung)', m));
+  const zeile = (nr, name, m) => [nr, q(name), fmtWert(m).replace(/\./g, ''), m.zweistrahl && m.vorn_m != null ? t(m.vorn_m, m.dez) : '', m.zweistrahl && m.hinten_m != null ? t(m.hinten_m, m.dez) : '', m.dez == null ? 3 : m.dez, z(m.wx), z(m.wy), fmtZeit(m.zeit)];
+  const zeilen = ['Nr;Name;Wert_m;vorn_m;hinten_m;Stellen;WinkelX;WinkelY;Zeit;Ort;Notiz'];
+  for (const s of [...P.strecken].sort((a, b) => a.nr - b.nr)) zeilen.push([...(s.mess ? zeile(s.nr, s.name, s.mess) : [s.nr, q(s.name), '', '', '', '', '', '', '']), ortText(s), q(s.notiz || '')].join(';'));
+  for (const m of P.ohne) zeilen.push([...zeile('', '(ohne Zuordnung)', m), '', ''].join(';'));
+  for (const f of P.fotos) zeilen.push(['', 'Foto ' + f.nr, '', '', '', '', '', '', fmtZeit(f.zeit), f.x == null ? '' : 'Plan', q(f.notiz || '')].join(';'));
   return '﻿' + zeilen.join('\r\n') + '\r\n';   // BOM, damit Excel Umlaute richtig liest
 }
-function exportieren() {
+async function exportieren() {
   speichernJetzt();
+  const fotos = []; for (const f of P.fotos) { let bild = ''; try { bild = await IDB.get('foto:' + f.id) || ''; } catch (e) {} if (!bild) toast(`Foto ${f.nr} fehlt im Export`); fotos.push({ ...f, bild }); }
   const daten = { format: 'laser-messliste', version: VERSION, exportiert: new Date().toISOString(), name: P.name,
-    plan: planDataURL, planW: P.planW, planH: P.planH, strecken: P.strecken, ohne: P.ohne, log: P.log };
+    plan: planDataURL, planW: P.planW, planH: P.planH, strecken: P.strecken, ohne: P.ohne, fotos, log: P.log };
   herunterladen(dateiname('json'), new Blob([JSON.stringify(daten, null, 1)], { type: 'application/json' }));
   setTimeout(() => herunterladen(dateiname('csv'), new Blob([csvErzeugen()], { type: 'text/csv;charset=utf-8' })), 800);
 }
 function bildExport() {
-  const f = Math.min(1, 6000 / Math.max(P.planW, P.planH));      // sehr große Pläne begrenzen
-  const w = Math.round(P.planW * f), h = Math.round(P.planH * f);
+  const f = Math.min(1, 6000 / Math.max(flW(), flH()));      // sehr große Pläne begrenzen; im Foto: das gezeigte Foto mit seinen Strecken
+  const w = Math.round(flW() * f), h = Math.round(flH() * f), foto = flaeche && fotoVon(flaeche);
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   szene(c.getContext('2d'), { s: f, ox: 0, oy: 0 }, Math.max(1, Math.max(w, h) / 900), true);
-  c.toBlob(b => b ? herunterladen(dateiname('png'), b) : toast('Bild-Export fehlgeschlagen'), 'image/png');
+  c.toBlob(b => b ? herunterladen((foto ? 'Foto_' + foto.nr + '_' : '') + dateiname('png'), b) : toast('Bild-Export fehlgeschlagen'), 'image/png');
 }
 
 // ---------- Bedienelemente verdrahten ----------
 $('btnVerbinden').onclick = () => (ble.verbunden || ble.laeuft) ? trennen() : verbinden();
 $('btnMessen').onclick = () => { audioFreigeben(); senden(CMD_MESSEN, 'Messen'); };
-$('btnPlan').onclick = () => $('dateiPlan').click();
+$('btnPlan').onclick = () => { flaecheZeigen(null); $('dateiPlan').click(); };
 $('dateiPlan').onchange = dateiGewaehlt;
 $('btnAuswahl').onclick = () => modusSetzen('auswahl');
 $('btnZeichnen').onclick = () => modusSetzen('zeichnen');
-$('btnZoomEin').onclick = () => zoomUm(1.4);
-$('btnZoomAus').onclick = () => zoomUm(1 / 1.4);
-$('btnEinpassen').onclick = einpassen;
+$('btnFoto').onclick = () => { if (geaendert) speichernJetzt(); $('dateiFoto').click(); };
+$('dateiFoto').onchange = fotoGewaehlt;
+$('btnZumPlan').onclick = () => flaecheZeigen(null);
+$('btnFotoNotiz').onclick = () => { const f = flaeche && fotoVon(flaeche); if (f) notizOeffnen('Foto ' + f.nr, f); };
+$('btnNotizFertig').onclick = notizFertig;
+$('notizText').oninput = () => { if (notizZiel) { notizZiel.notiz = $('notizText').value; speichern(); } };
 $('projektName').onchange = projektUmbenennen;
 $('projektWahl').onchange = e => { speichernJetzt(); projektOeffnen(e.target.value); };
 $('btnNeuProjekt').onclick = projektNeu;
@@ -945,7 +1174,8 @@ $('btnTest').onclick = () => { const r = testRahmen(); logEintrag('INFO', null, 
 $('btnInfo').onclick = () => senden(CMD_INFO, 'Geräteinfo');
 $('btnLogLeeren').onclick = () => { if (confirm('Rohprotokoll leeren?')) { P.log = []; logZeigen(); speichern(); } };
 window.addEventListener('resize', groesse);
-window.addEventListener('pagehide', speichernJetzt);
+window.addEventListener('pagehide', () => { if (geaendert) speichernJetzt(); });   // nur eigene Änderungen, sonst überschreibt ein alter Tab neuere Werte
+window.addEventListener('storage', standPruefen);
 
 // ---------- Start ----------
 (async () => {
