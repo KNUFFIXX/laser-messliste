@@ -589,7 +589,7 @@ function senden(bytes, notiz) {
 // Bildschirm während der Verbindung anlassen (sonst schläft Bluetooth im Hintergrund ein)
 function wachLoslassen() { try { if (ble.wakeLock) ble.wakeLock.release(); } catch (e) {} ble.wakeLock = null; }
 async function wachBleiben() { try { if (navigator.wakeLock && ble.verbunden) ble.wakeLock = await navigator.wakeLock.request('screen'); } catch (e) {} }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wachBleiben(); standPruefen(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { wachBleiben(); standPruefen(true); } });
 
 // ---------- Speichern (localStorage für Daten, IndexedDB für das Bild) ----------
 const IDB = {
@@ -626,12 +626,13 @@ function speichernJetzt(nurGelesen) {
     try { schreiben(); } catch (e2) { toast('Speichern fehlgeschlagen – bitte exportieren!'); } }
 }
 // Mehrere offene Tabs: Hat ein anderer Tab dieses Projekt inzwischen geändert, dessen Stand übernehmen statt ihn zu überschreiben
-async function standPruefen() {
-  if (!P || geaendert || standText == null || document.visibilityState !== 'visible' || !$('notizBox').hidden) return;
+async function standPruefen(frisch) {   // frisch: Tab wurde gerade sichtbar, dann gewinnt ein neuerer Stand auch gegen ungespeicherte Kleinigkeiten (Protokollzeile, offene Notiz)
+  if (!P || standText == null || document.visibilityState !== 'visible' || (!$('notizBox').hidden && frisch !== true)) return;
   const jetzt = localStorage.getItem('lml.p.' + P.name);
-  if (jetzt === standText) return;
+  if (jetzt === standText || (geaendert && !(frisch === true && standVon(jetzt) > (P.stand || 0)))) return;
   if (jetzt == null && !projektListe().length) return;
   if (jetzt != null && standVon(jetzt) < (P.stand || 0)) { speichernJetzt(); return; }   // der andere Tab hat Älteres geschrieben: eigenen Stand wiederherstellen
+  notizZiel = null; $('notizBox').hidden = true;
   await projektOeffnen(jetzt == null ? projektListe()[0] : P.name); toast('Stand aus einem anderen Laser-Tab übernommen');
 }
 async function bildSpeichern(name, url) {
@@ -1050,10 +1051,11 @@ function hinweisZeigen() {
       h.appendChild(knopf('✓ passt, weiter', () => passt(s), 'blau gross'));
     } else h.appendChild(el('span', null, s && s.gesichert ? `Aktiv: Strecke ${P.aktiv} ist gesichert → nächster Messwert landet in „ohne Zuordnung“`
       : `Aktiv: Strecke ${P.aktiv}${s && s.name ? ' – ' + s.name : ''} → nächster Messwert landet dort`));
-    if (s) { const r = el('div', 'reihe'); r.appendChild(knopf('✎ anpassen', () => anpassen(s))); r.appendChild(knopf('📝 Notiz', () => notizOeffnen('Strecke ' + s.nr, s))); r.appendChild(knopf('🗑 löschen', () => streckeLoeschen(s))); h.appendChild(r); }
+    if (s) { const r = el('div', 'reihe'); r.appendChild(knopf('✎ anpassen', () => anpassen(s))); r.appendChild(knopf('📝 Notiz ' + s.nr, () => notizOeffnen('Strecke ' + s.nr, s))); r.appendChild(knopf('🗑 löschen', () => streckeLoeschen(s))); h.appendChild(r); }
   } else h.appendChild(el('span', null, 'Keine Strecke aktiv – Messwerte landen in „ohne Zuordnung“'));
   // letzte Messung sichern: gesicherte Werte kann ein neuer Messwert nicht mehr ersetzen
   const l = zuordnenId == null && modus === 'auswahl' ? P.strecken.find(x => x.nr === letzteNr) : null;
+  if (l && l.mess && l.nr !== P.aktiv) h.appendChild(knopf(`📝 Notiz zu Strecke ${l.nr} (eben gemessen: ${fmtWert(l.mess)} m)`, () => notizOeffnen('Strecke ' + l.nr, l)));
   if (l && l.mess && !l.gesichert && l.nr !== P.aktiv) h.appendChild(knopf(`🔒 Strecke ${l.nr} (${fmtWert(l.mess)} m) sichern`, () => sichern(l, true), 'blau'));
 }
 function passt(s) {
